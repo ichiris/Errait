@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GitClient, inferCloneDirectory, parseLog, parseRemotes, parseStatus } from '../src/git';
+import { GitClient, inferCloneDirectory, parseLog, parseRemotes, parseStatus, parseTags } from '../src/git';
 
 const temporaryDirectories: string[] = [];
 
@@ -36,6 +36,10 @@ describe('Git parsers', () => {
     ]);
     expect(inferCloneDirectory('https://github.com/ichiris/errait.git')).toBe('errait');
     expect(inferCloneDirectory('git@github.com:ichiris/errait.git')).toBe('errait');
+    expect(parseTags('v2.0.0\x1f1234567\x1fRelease 2\nv1.0.0\x1f7654321\x1fRelease 1')).toEqual([
+      { name: 'v2.0.0', target: '1234567', subject: 'Release 2' },
+      { name: 'v1.0.0', target: '7654321', subject: 'Release 1' },
+    ]);
   });
 });
 
@@ -114,6 +118,46 @@ describe('GitClient', () => {
     await client.stageAll();
     await client.unstageAll();
     expect((await client.status(20)).files.every((file) => file.index === ' ' || file.index === '?')).toBe(true);
+  });
+
+  it('manages tags, comparisons, revert and reset history', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'errait-history-'));
+    temporaryDirectories.push(directory);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: directory });
+    execFileSync('git', ['config', 'user.name', 'Errait Test'], { cwd: directory });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: directory });
+    fs.writeFileSync(path.join(directory, 'history.txt'), 'one\n');
+    execFileSync('git', ['add', 'history.txt'], { cwd: directory });
+    execFileSync('git', ['commit', '-m', 'First'], { cwd: directory });
+    const first = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(directory, 'history.txt'), 'one\ntwo\n');
+    execFileSync('git', ['commit', '-am', 'Second'], { cwd: directory });
+    const second = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim();
+
+    const client = new GitClient(directory);
+    await client.discover();
+    expect(await client.commitPatch(second)).toContain('Second');
+    expect(await client.compareCommits(first, second)).toContain('+two');
+    fs.writeFileSync(path.join(directory, 'history.txt'), 'one\ntwo\nthree\n');
+    expect(await client.compareWithWorktree(second)).toContain('+three');
+    await client.resetToCommit(second, 'hard');
+
+    await client.createTag('v1.0.0', first);
+    expect((await client.status(20)).tags).toEqual([
+      expect.objectContaining({ name: 'v1.0.0', subject: 'First' }),
+    ]);
+    await client.checkoutTag('v1.0.0');
+    expect((await client.status(20)).branch).toBe('HEAD');
+    await client.checkout('main');
+    await client.deleteTag('v1.0.0');
+    expect((await client.status(20)).tags).toEqual([]);
+
+    await client.resetToCommit(first, 'soft');
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim()).toBe(first);
+    await client.resetToCommit(second, 'hard');
+    expect(fs.readFileSync(path.join(directory, 'history.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('one\ntwo\n');
+    await client.revertCommit(second);
+    expect(fs.readFileSync(path.join(directory, 'history.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('one\n');
   });
 
   it('clones and opens a repository', async () => {

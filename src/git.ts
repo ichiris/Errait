@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { CommitDetail, CommitNode, FileChange, RemoteInfo, RepositoryStatus } from './types';
+import type { CommitDetail, CommitNode, FileChange, RemoteInfo, RepositoryStatus, TagInfo } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -84,6 +84,13 @@ export function parseRemotes(output: string): RemoteInfo[] {
   return [...remotes.values()];
 }
 
+export function parseTags(output: string): TagInfo[] {
+  return output.split(/\r?\n/).filter(Boolean).map((line) => {
+    const [name = '', target = '', subject = ''] = line.split(line.includes('\0') ? '\0' : '\x1f');
+    return { name, target, subject };
+  }).filter((tag) => Boolean(tag.name));
+}
+
 export function inferCloneDirectory(url: string): string {
   const clean = url.trim().replace(/[?#].*$/, '').replace(/[\\/]+$/, '');
   const segment = clean.split(/[\\/:]/).filter(Boolean).pop() || '';
@@ -126,7 +133,7 @@ export class GitClient {
 
   async status(maxCommits: number): Promise<RepositoryStatus> {
     if (!this.root && !(await this.discover())) throw new GitError('Not a Git repository.');
-    const [branchRaw, upstream, porcelain, log, branchList, remoteList, syncRaw] = await Promise.all([
+    const [branchRaw, upstream, porcelain, log, branchList, remoteList, tagList, syncRaw] = await Promise.all([
       this.run(['branch', '--show-current'], true),
       this.run(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], true),
       this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
@@ -136,6 +143,7 @@ export class GitClient {
       ], true),
       this.run(['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/']),
       this.run(['remote', '-v'], true),
+      this.run(['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%00%(objectname:short)%00%(subject)', 'refs/tags/'], true),
       this.run(['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], true),
     ]);
     const sync = syncRaw.split(/\s+/).map(Number);
@@ -149,6 +157,7 @@ export class GitClient {
       commits: parseLog(log),
       branches: branchList.split(/\r?\n/).filter(Boolean),
       remotes: parseRemotes(remoteList),
+      tags: parseTags(tagList),
     };
   }
 
@@ -202,6 +211,23 @@ export class GitClient {
     }
     return sections.join('\n\n');
   }
+  commitPatch(hash: string): Promise<string> {
+    return this.run(['show', '--no-color', '--date=iso-strict', '--stat', '--patch', '--format=fuller', hash]);
+  }
+  compareCommits(base: string, target: string): Promise<string> {
+    return this.run(['diff', '--no-color', '--stat', '--patch', base, target]);
+  }
+  compareWithWorktree(hash: string): Promise<string> {
+    return this.run(['diff', '--no-color', '--stat', '--patch', hash, '--']);
+  }
+  revertCommit(hash: string): Promise<string> { return this.run(['revert', '--no-edit', hash]); }
+  resetToCommit(hash: string, mode: 'soft' | 'mixed' | 'hard'): Promise<string> {
+    return this.run(['reset', `--${mode}`, hash]);
+  }
+  createTag(name: string, target = 'HEAD'): Promise<string> { return this.run(['tag', name, target]); }
+  deleteTag(name: string): Promise<string> { return this.run(['tag', '--delete', name]); }
+  checkoutTag(name: string): Promise<string> { return this.run(['switch', '--detach', name]); }
+  pushTags(): Promise<string> { return this.run(['push', '--tags']); }
   commit(message: string): Promise<string> { return this.run(['commit', '-m', message]); }
   pull(): Promise<string> { return this.run(['pull']); }
   async push(): Promise<string> {

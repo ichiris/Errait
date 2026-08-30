@@ -25,6 +25,12 @@ export interface RemoteInfo {
   pushUrl: string;
 }
 
+export interface TagInfo {
+  name: string;
+  target: string;
+  subject: string;
+}
+
 export interface RepositoryStatus {
   root: string;
   branch: string;
@@ -35,6 +41,7 @@ export interface RepositoryStatus {
   commits: CommitNode[];
   branches: string[];
   remotes: RemoteInfo[];
+  tags: TagInfo[];
 }
 
 export interface CommitDetail {

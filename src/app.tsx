@@ -5,18 +5,18 @@ import { GitClient } from './git';
 import { translate, type MessageKey } from './i18n';
 import { visibleWindow } from './layout';
 import { getTheme, panelStyle, type Theme } from './theme';
-import type { AppConfig, CommitDetail, FileChange, Language, RepositoryStatus, ThemeName } from './types';
+import type { AppConfig, CommitDetail, CommitNode, FileChange, Language, RepositoryStatus, TagInfo, ThemeName } from './types';
 
 type Area = 'graph' | 'actions' | 'detail';
-type TextInputModal = 'commit' | 'newBranch' | 'renameBranch' | 'cloneUrl' | 'cloneDestination' | 'remoteName' | 'remoteUrl' | 'setRemoteUrl';
+type TextInputModal = 'commit' | 'newBranch' | 'renameBranch' | 'cloneUrl' | 'cloneDestination' | 'remoteName' | 'remoteUrl' | 'setRemoteUrl' | 'tagName';
 type Modal = null
   | { type: TextInputModal }
   | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void> }
-  | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'changeActions' | 'settings' | 'languages' | 'themes' }
+  | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'changeActions' | 'commitActions' | 'resetModes' | 'tags' | 'tagActions' | 'settings' | 'languages' | 'themes' }
   | { type: 'message'; title: MessageKey; text: string };
 
 const areas: Area[] = ['graph', 'actions', 'detail'];
-const textInputModals = new Set<TextInputModal>(['commit', 'newBranch', 'renameBranch', 'cloneUrl', 'cloneDestination', 'remoteName', 'remoteUrl', 'setRemoteUrl']);
+const textInputModals = new Set<TextInputModal>(['commit', 'newBranch', 'renameBranch', 'cloneUrl', 'cloneDestination', 'remoteName', 'remoteUrl', 'setRemoteUrl', 'tagName']);
 const languageOptions: Array<{ language: Language; label: MessageKey }> = [
   { language: 'en', label: 'languageEnglish' },
   { language: 'zh-CN', label: 'languageSimplifiedChinese' },
@@ -51,6 +51,7 @@ interface State {
   actionIndex: number;
   modal: Modal;
   modalIndex: number;
+  comparisonBase?: CommitNode;
 }
 
 export class App extends React.Component<Props, State> {
@@ -77,6 +78,10 @@ export class App extends React.Component<Props, State> {
   private selectedRemote = '';
   private selectedFile?: FileChange;
   private selectedFileIndex = 0;
+  private selectedCommit?: CommitNode;
+  private selectedTag?: TagInfo;
+  private selectedTagIndex = 0;
+  private pendingTagTarget = 'HEAD';
 
   componentDidMount(): void {
     this.props.screen.on('keypress', this.handleKey);
@@ -138,7 +143,7 @@ export class App extends React.Component<Props, State> {
     if (!this.state.repositoryDetected) return ['actionInit', 'actionClone', 'actionSettings', 'actionQuit'];
     const actions: MessageKey[] = ['actionRefresh', 'actionStatus', 'actionStageAll'];
     if (this.state.repository?.files.some((file) => file.index !== ' ' && file.index !== '?')) actions.push('actionUnstageAll');
-    return [...actions, 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionRemotes', 'actionSettings', 'actionQuit'];
+    return [...actions, 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionTags', 'actionRemotes', 'actionSettings', 'actionQuit'];
   }
 
   private changeActions(file = this.selectedFile): MessageKey[] {
@@ -147,6 +152,12 @@ export class App extends React.Component<Props, State> {
     if (file.index === '?' || file.worktree !== ' ') actions.push('changeStageFile');
     if (file.index !== ' ' && file.index !== '?') actions.push('changeUnstageFile');
     return actions;
+  }
+
+  private commitActions(): MessageKey[] {
+    const actions: MessageKey[] = ['commitView', 'commitCompareWorktree'];
+    if (this.state.comparisonBase && this.state.comparisonBase.hash !== this.selectedCommit?.hash) actions.push('commitCompareBase');
+    return [...actions, 'commitSetCompareBase', 'commitCreateTag', 'commitRevert', 'commitReset'];
   }
 
   private refresh = async (announce = true): Promise<void> => {
@@ -237,6 +248,7 @@ export class App extends React.Component<Props, State> {
       case 'actionPush': this.confirm('confirmPush', () => this.run(action, () => this.props.client.push(), 'successPush')); break;
       case 'actionFetch': void this.run(action, () => this.props.client.fetchAll(), 'successFetch'); break;
       case 'actionBranches': this.setState({ modal: { type: 'branches' }, modalIndex: 0 }); break;
+      case 'actionTags': this.setState({ modal: { type: 'tags' }, modalIndex: 0 }); break;
       case 'actionRemotes': this.setState({ modal: { type: 'remotes' }, modalIndex: 0 }); break;
       case 'actionClone': this.setState({ modal: { type: 'cloneUrl' } }); break;
       case 'actionSettings': this.setState({ modal: { type: 'settings' }, modalIndex: 0 }); break;
@@ -286,8 +298,18 @@ export class App extends React.Component<Props, State> {
       }
       return;
     }
-    if (key.name === 'enter' && this.state.area === 'actions') this.activateAction();
+    if (key.name === 'enter') {
+      if (this.state.area === 'actions') this.activateAction();
+      else if (this.state.area === 'graph') this.openCommitActions();
+    }
   };
+
+  private openCommitActions(): void {
+    const commit = this.state.repository?.commits[this.state.commitIndex];
+    if (!commit) return;
+    this.selectedCommit = commit;
+    this.setState({ modal: { type: 'commitActions' }, modalIndex: 0 });
+  }
 
   private handleModalKey(key: blessed.Widgets.Events.IKeyEventArg): void {
     const modal = this.state.modal;
@@ -303,6 +325,8 @@ export class App extends React.Component<Props, State> {
       if (modal.type === 'branchActions') this.setState({ modal: { type: 'branches' }, modalIndex: 0 });
       else if (modal.type === 'remoteActions') this.setState({ modal: { type: 'remotes' }, modalIndex: 0 });
       else if (modal.type === 'changeActions') this.setState({ modal: { type: 'changes' }, modalIndex: this.selectedFileIndex });
+      else if (modal.type === 'tagActions') this.setState({ modal: { type: 'tags' }, modalIndex: this.selectedTagIndex + 2 });
+      else if (modal.type === 'resetModes') this.setState({ modal: { type: 'commitActions' }, modalIndex: this.commitActions().length - 1 });
       else if (modal.type === 'languages') this.setState({ modal: { type: 'settings' }, modalIndex: 0 });
       else if (modal.type === 'themes') this.setState({ modal: { type: 'settings' }, modalIndex: 1 });
       else this.setState({ modal: null });
@@ -325,6 +349,10 @@ export class App extends React.Component<Props, State> {
       : modal.type === 'remotes' ? (this.state.repository?.remotes.length || 0) + 1
       : modal.type === 'changes' ? (this.state.repository?.files.length || 0)
       : modal.type === 'changeActions' ? this.changeActions().length
+      : modal.type === 'commitActions' ? this.commitActions().length
+      : modal.type === 'resetModes' ? 3
+      : modal.type === 'tags' ? (this.state.repository?.tags.length || 0) + 2
+      : modal.type === 'tagActions' ? 4
       : modal.type === 'settings' || modal.type === 'languages' || modal.type === 'themes' ? 4
       : modal.type === 'branchActions' || modal.type === 'remoteActions' ? 3
       : 0;
@@ -338,6 +366,10 @@ export class App extends React.Component<Props, State> {
       else if (modal.type === 'remoteActions') this.activateRemoteAction();
       else if (modal.type === 'changes') this.activateChange();
       else if (modal.type === 'changeActions') this.activateChangeAction();
+      else if (modal.type === 'commitActions') this.activateCommitAction();
+      else if (modal.type === 'resetModes') this.activateResetMode();
+      else if (modal.type === 'tags') this.activateTag();
+      else if (modal.type === 'tagActions') this.activateTagAction();
       else if (modal.type === 'languages') this.activateLanguage();
       else if (modal.type === 'themes') this.activateTheme();
       else this.activateSetting();
@@ -423,6 +455,94 @@ export class App extends React.Component<Props, State> {
     }
   }
 
+  private async showGitOutput(action: MessageKey, title: MessageKey, operation: () => Promise<string>, empty: MessageKey): Promise<void> {
+    this.setState({ busy: action });
+    try {
+      const text = await operation();
+      this.setState({ busy: undefined, modal: { type: 'message', title, text: text || this.t(empty) } });
+    } catch (error) {
+      this.showError(error);
+    }
+  }
+
+  private activateCommitAction(): void {
+    const commit = this.selectedCommit;
+    const action = this.commitActions()[this.state.modalIndex];
+    if (!commit || !action) return;
+    switch (action) {
+      case 'commitView':
+        void this.showGitOutput(action, 'commitViewTitle', () => this.props.client.commitPatch(commit.hash), 'noDiff');
+        break;
+      case 'commitCompareWorktree':
+        void this.showGitOutput(action, 'compareTitle', () => this.props.client.compareWithWorktree(commit.hash), 'noDifferences');
+        break;
+      case 'commitCompareBase': {
+        const base = this.state.comparisonBase;
+        if (base) void this.showGitOutput(action, 'compareTitle', () => this.props.client.compareCommits(base.hash, commit.hash), 'noDifferences');
+        break;
+      }
+      case 'commitSetCompareBase':
+        this.setState({ comparisonBase: commit, modal: null }, () => {
+          this.showFlash(this.t('comparisonBaseSet', { commit: commit.shortHash }));
+        });
+        break;
+      case 'commitCreateTag':
+        this.pendingTagTarget = commit.hash;
+        this.setState({ modal: { type: 'tagName' } });
+        break;
+      case 'commitRevert':
+        this.confirm('confirmRevert', () => this.run(action, () => this.props.client.revertCommit(commit.hash), 'successRevert', { commit: commit.shortHash }), { commit: commit.shortHash });
+        break;
+      case 'commitReset':
+        this.setState({ modal: { type: 'resetModes' }, modalIndex: 0 });
+        break;
+    }
+  }
+
+  private activateResetMode(): void {
+    const commit = this.selectedCommit;
+    if (!commit) return;
+    const modes = ['soft', 'mixed', 'hard'] as const;
+    const mode = modes[this.state.modalIndex];
+    const confirmKey: MessageKey = mode === 'hard' ? 'confirmResetHard' : mode === 'mixed' ? 'confirmResetMixed' : 'confirmResetSoft';
+    this.confirm(confirmKey, () => this.run('commitReset', () => this.props.client.resetToCommit(commit.hash, mode), 'successReset', {
+      commit: commit.shortHash,
+      mode: mode.toUpperCase(),
+    }), { commit: commit.shortHash });
+  }
+
+  private activateTag(): void {
+    if (this.state.modalIndex === 0) {
+      this.pendingTagTarget = 'HEAD';
+      this.setState({ modal: { type: 'tagName' } });
+      return;
+    }
+    if (this.state.modalIndex === 1) {
+      this.confirm('confirmPushTags', () => this.run('actionTags', () => this.props.client.pushTags(), 'successPushTags'));
+      return;
+    }
+    const tagIndex = this.state.modalIndex - 2;
+    const tag = this.state.repository?.tags[tagIndex];
+    if (!tag) return;
+    this.selectedTag = tag;
+    this.selectedTagIndex = tagIndex;
+    this.setState({ modal: { type: 'tagActions' }, modalIndex: 0 });
+  }
+
+  private activateTagAction(): void {
+    const tag = this.selectedTag;
+    if (!tag) return;
+    if (this.state.modalIndex === 0) {
+      void this.showGitOutput('actionTags', 'commitViewTitle', () => this.props.client.commitPatch(tag.name), 'noDiff');
+    } else if (this.state.modalIndex === 1) {
+      void this.showGitOutput('actionTags', 'compareTitle', () => this.props.client.compareWithWorktree(tag.name), 'noDifferences');
+    } else if (this.state.modalIndex === 2) {
+      this.confirm('confirmCheckoutTag', () => this.run('actionTags', () => this.props.client.checkoutTag(tag.name), 'successCheckoutTag', { tag: tag.name }), { tag: tag.name });
+    } else {
+      this.confirm('confirmDeleteTag', () => this.run('actionTags', () => this.props.client.deleteTag(tag.name), 'successDeleteTag', { tag: tag.name }), { tag: tag.name });
+    }
+  }
+
   private activateLanguage(): void {
     const option = languageOptions[this.state.modalIndex];
     if (!option) return;
@@ -502,6 +622,10 @@ export class App extends React.Component<Props, State> {
         if (!text) return invalid('remoteUrlEmpty');
         void this.run('actionRemotes', () => this.props.client.setRemoteUrl(this.selectedRemote, text), 'successSetRemote', { remote: this.selectedRemote });
         break;
+      case 'tagName':
+        if (!text) return invalid('tagNameEmpty');
+        void this.run('actionTags', () => this.props.client.createTag(text, this.pendingTagTarget), 'successCreateTag', { tag: text });
+        break;
     }
   };
 
@@ -519,7 +643,8 @@ export class App extends React.Component<Props, State> {
       const index = start + offset;
       const selected = this.state.area === 'graph' && index === commitIndex;
       const decoration = node.decorations ? `  ${node.decorations}` : '';
-      const content = `${selected ? '>' : ' '} ${node.graph.padEnd(10)} ${node.shortHash}  ${node.subject}${decoration}  · ${node.author}, ${node.relativeDate}`;
+      const comparison = this.state.comparisonBase?.hash === node.hash ? `  [${this.t('comparisonBaseMarker')}]` : '';
+      const content = `${selected ? '>' : ' '} ${node.graph.padEnd(10)} ${node.shortHash}  ${node.subject}${decoration}${comparison}  · ${node.author}, ${node.relativeDate}`;
       return <blessed-text key={node.hash} top={offset} left={1} right={1} height={1} content={content} style={{
         fg: selected ? theme.mauve : (node.decorations ? theme.lavender : theme.text),
         bg: theme.base,
@@ -592,6 +717,7 @@ export class App extends React.Component<Props, State> {
       case 'remoteName': return { title: 'remoteNamePrompt', placeholder: 'remoteNamePlaceholder' };
       case 'remoteUrl':
       case 'setRemoteUrl': return { title: 'remoteUrlPrompt', placeholder: 'remoteUrlPlaceholder' };
+      case 'tagName': return { title: 'tagNamePrompt', placeholder: 'tagNamePlaceholder' };
     }
   }
 
@@ -644,6 +770,22 @@ export class App extends React.Component<Props, State> {
     } else if (modal.type === 'changeActions') {
       title = 'changeActionsTitle';
       items = this.changeActions().map((action) => this.t(action));
+    } else if (modal.type === 'commitActions') {
+      title = 'commitActionsTitle';
+      items = this.commitActions().map((action) => this.t(action));
+    } else if (modal.type === 'resetModes') {
+      title = 'resetModesTitle';
+      items = [this.t('resetSoft'), this.t('resetMixed'), this.t('resetHard')];
+    } else if (modal.type === 'tags') {
+      title = 'tagsTitle';
+      items = [
+        this.t('createTagAtHead'),
+        this.t('pushAllTags'),
+        ...(this.state.repository?.tags || []).map((tag) => `${tag.name}  ${tag.target}  ${tag.subject}`),
+      ];
+    } else if (modal.type === 'tagActions') {
+      title = 'tagActionsTitle';
+      items = [this.t('tagViewCommit'), this.t('tagCompareWorktree'), this.t('tagCheckout'), this.t('tagDelete')];
     } else if (modal.type === 'languages') {
       title = 'languagesTitle';
       items = languageOptions.map((option) => this.t(option.label));
@@ -684,7 +826,10 @@ export class App extends React.Component<Props, State> {
     const branch = repo?.branch || this.t('detached');
     const fileText = repo?.files.length ? this.t('changedFiles', { count: repo.files.length }) : this.t('clean');
     const syncText = this.t('sync', { ahead: repo?.ahead || 0, behind: repo?.behind || 0 });
-    const status = this.state.busy ? this.t('busy', { action: this.t(this.state.busy) }) : this.state.flash || this.t('statusLine', { files: fileText, sync: syncText });
+    const repositoryStatus = this.t('statusLine', { files: fileText, sync: syncText });
+    const activity = this.state.busy ? this.t('busy', { action: this.t(this.state.busy) }) : this.state.flash || repositoryStatus;
+    const directory = repo?.root || this.props.client.root || this.props.client.cwd;
+    const status = this.t('directoryStatus', { directory, status: activity });
     return <box key={this.state.config.theme} width="100%" height="100%" style={{ fg: theme.text, bg: theme.crust }}>
       <box top={0} left={0} width="100%" height="66%" border={{ type: 'line' }} label={this.t('graphTitle', { branch })}
         style={{ ...panelStyle(theme), border: { fg: this.state.area === 'graph' ? theme.mauve : theme.surface2, bg: theme.base } }}>
