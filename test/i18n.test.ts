@@ -1,0 +1,15 @@
+import { describe, expect, it } from 'vitest';
+import { translate } from '../src/i18n';
+
+describe('translate', () => {
+  it('returns every supported language', () => {
+    expect(translate('zh-CN', 'actionCommit')).toBe('创建提交');
+    expect(translate('en', 'actionCommit')).toBe('Create commit');
+    expect(translate('zh-TW', 'actionCommit')).toBe('建立提交');
+    expect(translate('ja', 'actionCommit')).toBe('コミットを作成');
+  });
+
+  it('interpolates named values', () => {
+    expect(translate('en', 'sync', { ahead: 2, behind: 1 })).toBe('2 ahead · 1 behind');
+  });
+});

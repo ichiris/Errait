@@ -1,0 +1,189 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type { CommitDetail, CommitNode, FileChange, RemoteInfo, RepositoryStatus } from './types';
+
+const execFileAsync = promisify(execFile);
+
+export class GitError extends Error {
+  constructor(message: string, public readonly stderr = '') {
+    super(message);
+    this.name = 'GitError';
+  }
+}
+
+function friendlyGraph(graph: string): string {
+  return graph
+    .replace(/\*/g, '●')
+    .replace(/\|/g, '│')
+    .replace(/\\/g, '╲')
+    .replace(/\//g, '╱')
+    .replace(/-/g, '─');
+}
+
+export function parseLog(output: string): CommitNode[] {
+  const commits: CommitNode[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const marker = line.indexOf('\x1e');
+    if (marker < 0) continue;
+    const fields = line.slice(marker + 1).split('\x1f');
+    if (fields.length < 7) continue;
+    commits.push({
+      graph: friendlyGraph(line.slice(0, marker).trimEnd()),
+      hash: fields[0],
+      shortHash: fields[1],
+      author: fields[2],
+      relativeDate: fields[3],
+      date: fields[4],
+      subject: fields[5],
+      decorations: fields[6],
+    });
+  }
+  return commits;
+}
+
+export function parseStatus(output: string): FileChange[] {
+  return output.split(/\r?\n/).filter(Boolean).map((line) => {
+    const index = line[0] || ' ';
+    const worktree = line[1] || ' ';
+    let filePath = line.slice(3);
+    const renameMarker = filePath.indexOf(' -> ');
+    if (renameMarker >= 0) filePath = filePath.slice(renameMarker + 4);
+    return { index, worktree, path: filePath };
+  });
+}
+
+export function parseRemotes(output: string): RemoteInfo[] {
+  const remotes = new Map<string, RemoteInfo>();
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^(\S+)\s+(.+)\s+\((fetch|push)\)$/.exec(line);
+    if (!match) continue;
+    const [, name, url, kind] = match;
+    const current = remotes.get(name) || { name, fetchUrl: '', pushUrl: '' };
+    if (kind === 'fetch') current.fetchUrl = url;
+    else current.pushUrl = url;
+    remotes.set(name, current);
+  }
+  return [...remotes.values()];
+}
+
+export function inferCloneDirectory(url: string): string {
+  const clean = url.trim().replace(/[?#].*$/, '').replace(/[\\/]+$/, '');
+  const segment = clean.split(/[\\/:]/).filter(Boolean).pop() || '';
+  return segment.replace(/\.git$/i, '');
+}
+
+export class GitClient {
+  public root?: string;
+
+  constructor(public cwd: string) {}
+
+  private async run(args: string[], allowFailure = false): Promise<string> {
+    try {
+      const result = await execFileAsync('git', args, {
+        cwd: this.root || this.cwd,
+        encoding: 'utf8',
+        windowsHide: true,
+        maxBuffer: 10 * 1024 * 1024,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      });
+      return result.stdout.trimEnd();
+    } catch (error) {
+      const problem = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+      if (allowFailure) return '';
+      const message = (problem.stderr || problem.stdout || problem.message).trim();
+      throw new GitError(message || 'Git command failed.', problem.stderr || '');
+    }
+  }
+
+  async discover(): Promise<boolean> {
+    const root = await this.run(['rev-parse', '--show-toplevel'], true);
+    this.root = root ? path.resolve(root) : undefined;
+    return Boolean(this.root);
+  }
+
+  async initialize(): Promise<void> {
+    await this.run(['init', '-b', 'main']);
+    await this.discover();
+  }
+
+  async status(maxCommits: number): Promise<RepositoryStatus> {
+    if (!this.root && !(await this.discover())) throw new GitError('Not a Git repository.');
+    const [branchRaw, upstream, porcelain, log, branchList, remoteList, syncRaw] = await Promise.all([
+      this.run(['branch', '--show-current'], true),
+      this.run(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], true),
+      this.run(['status', '--porcelain=v1', '--untracked-files=all']),
+      this.run([
+        'log', '--graph', '--all', '--date=short', `--max-count=${maxCommits}`,
+        '--pretty=format:%x1e%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1f%D',
+      ], true),
+      this.run(['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/']),
+      this.run(['remote', '-v'], true),
+      this.run(['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], true),
+    ]);
+    const sync = syncRaw.split(/\s+/).map(Number);
+    return {
+      root: this.root!,
+      branch: branchRaw || 'HEAD',
+      upstream: upstream || undefined,
+      ahead: Number.isFinite(sync[0]) ? sync[0] : 0,
+      behind: Number.isFinite(sync[1]) ? sync[1] : 0,
+      files: parseStatus(porcelain),
+      commits: parseLog(log),
+      branches: branchList.split(/\r?\n/).filter(Boolean),
+      remotes: parseRemotes(remoteList),
+    };
+  }
+
+  async commitDetail(hash: string): Promise<CommitDetail> {
+    const output = await this.run([
+      'show', '--no-color', '--date=iso-strict', '--stat',
+      '--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b%x1e', hash,
+    ]);
+    const marker = output.indexOf('\x1e');
+    const fields = output.slice(0, marker).split('\x1f');
+    return {
+      hash: fields[0] || hash,
+      author: fields[1] || '',
+      email: fields[2] || '',
+      date: fields[3] || '',
+      subject: fields[4] || '',
+      body: fields[5]?.trim() || '',
+      stats: marker >= 0 ? output.slice(marker + 1).trim() : '',
+    };
+  }
+
+  stageAll(): Promise<string> { return this.run(['add', '--all']); }
+  commit(message: string): Promise<string> { return this.run(['commit', '-m', message]); }
+  pull(): Promise<string> { return this.run(['pull']); }
+  async push(): Promise<string> {
+    const upstream = await this.run(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], true);
+    if (upstream) return this.run(['push']);
+    const branch = await this.run(['branch', '--show-current']);
+    const remoteNames = (await this.run(['remote'], true)).split(/\r?\n/).filter(Boolean);
+    const remote = remoteNames.includes('origin') ? 'origin' : remoteNames[0];
+    if (!remote) return this.run(['push']);
+    return this.run(['push', '--set-upstream', remote, branch]);
+  }
+  checkout(branch: string): Promise<string> { return this.run(['switch', branch]); }
+  createBranch(branch: string): Promise<string> { return this.run(['switch', '-c', branch]); }
+  renameBranch(branch: string, newName: string): Promise<string> { return this.run(['branch', '-m', branch, newName]); }
+  deleteBranch(branch: string): Promise<string> { return this.run(['branch', '-d', branch]); }
+  fetchAll(): Promise<string> { return this.run(['fetch', '--all', '--prune']); }
+  fetchRemote(name: string): Promise<string> { return this.run(['fetch', '--prune', name]); }
+  addRemote(name: string, url: string): Promise<string> { return this.run(['remote', 'add', name, url]); }
+  setRemoteUrl(name: string, url: string): Promise<string> { return this.run(['remote', 'set-url', name, url]); }
+  removeRemote(name: string): Promise<string> { return this.run(['remote', 'remove', name]); }
+
+  async clone(url: string, destination?: string): Promise<string> {
+    const targetName = destination?.trim() || inferCloneDirectory(url);
+    if (!targetName) throw new GitError('Unable to determine the clone destination.');
+    const args = ['clone', '--', url];
+    if (destination?.trim()) args.push(destination.trim());
+    const result = await this.run(args);
+    this.cwd = path.resolve(this.cwd, targetName);
+    this.root = undefined;
+    if (!(await this.discover())) throw new GitError('The cloned repository could not be opened.');
+    return result;
+  }
+}

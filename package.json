@@ -1,0 +1,46 @@
+{
+  "name": "errait",
+  "version": "0.0.1-alpha",
+  "description": "A friendly, visual Git client for the terminal",
+  "license": "MIT",
+  "author": "ichiris",
+  "homepage": "https://github.com/ichiris/errait",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ichiris/errait.git"
+  },
+  "bin": {
+    "errait": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.tsx",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "neo-blessed": "^0.2.0",
+    "react": "^17.0.2",
+    "react-blessed": "^0.7.2"
+  },
+  "devDependencies": {
+    "@types/blessed": "^0.1.25",
+    "@types/node": "^22.15.0",
+    "@types/react": "^17.0.87",
+    "@types/react-blessed": "^0.7.2",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
+
