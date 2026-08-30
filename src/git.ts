@@ -43,13 +43,30 @@ export function parseLog(output: string): CommitNode[] {
 }
 
 export function parseStatus(output: string): FileChange[] {
+  if (output.includes('\0')) {
+    const entries = output.split('\0');
+    const files: FileChange[] = [];
+    for (let position = 0; position < entries.length; position += 1) {
+      const entry = entries[position];
+      if (!entry) continue;
+      const index = entry[0] || ' ';
+      const worktree = entry[1] || ' ';
+      const filePath = entry.slice(3);
+      const renamed = index === 'R' || index === 'C' || worktree === 'R' || worktree === 'C';
+      const originalPath = renamed ? entries[position + 1] : undefined;
+      if (renamed) position += 1;
+      files.push({ index, worktree, path: filePath, ...(originalPath ? { originalPath } : {}) });
+    }
+    return files;
+  }
   return output.split(/\r?\n/).filter(Boolean).map((line) => {
     const index = line[0] || ' ';
     const worktree = line[1] || ' ';
     let filePath = line.slice(3);
     const renameMarker = filePath.indexOf(' -> ');
+    const originalPath = renameMarker >= 0 ? filePath.slice(0, renameMarker) : undefined;
     if (renameMarker >= 0) filePath = filePath.slice(renameMarker + 4);
-    return { index, worktree, path: filePath };
+    return { index, worktree, path: filePath, ...(originalPath ? { originalPath } : {}) };
   });
 }
 
@@ -90,7 +107,7 @@ export class GitClient {
       return result.stdout.trimEnd();
     } catch (error) {
       const problem = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
-      if (allowFailure) return '';
+      if (allowFailure) return (problem.stdout || '').trimEnd();
       const message = (problem.stderr || problem.stdout || problem.message).trim();
       throw new GitError(message || 'Git command failed.', problem.stderr || '');
     }
@@ -112,7 +129,7 @@ export class GitClient {
     const [branchRaw, upstream, porcelain, log, branchList, remoteList, syncRaw] = await Promise.all([
       this.run(['branch', '--show-current'], true),
       this.run(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], true),
-      this.run(['status', '--porcelain=v1', '--untracked-files=all']),
+      this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
       this.run([
         'log', '--graph', '--all', '--date=short', `--max-count=${maxCommits}`,
         '--pretty=format:%x1e%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1f%D',
@@ -154,6 +171,37 @@ export class GitClient {
   }
 
   stageAll(): Promise<string> { return this.run(['add', '--all']); }
+  stageFile(file: FileChange): Promise<string> {
+    const paths = file.originalPath ? [file.originalPath, file.path] : [file.path];
+    return this.run(['add', '--all', '--', ...paths]);
+  }
+  async unstageAll(): Promise<string> {
+    const hasHead = Boolean(await this.run(['rev-parse', '--verify', 'HEAD'], true));
+    return hasHead ? this.run(['restore', '--staged', '--', '.']) : this.run(['read-tree', '--empty']);
+  }
+  async unstageFile(file: FileChange): Promise<string> {
+    const paths = file.originalPath ? [file.originalPath, file.path] : [file.path];
+    const hasHead = Boolean(await this.run(['rev-parse', '--verify', 'HEAD'], true));
+    return hasHead
+      ? this.run(['restore', '--staged', '--', ...paths])
+      : this.run(['rm', '--cached', '--force', '--ignore-unmatch', '--', ...paths]);
+  }
+  async fileDiff(file: FileChange): Promise<string> {
+    const paths = file.originalPath ? [file.originalPath, file.path] : [file.path];
+    const sections: string[] = [];
+    if (file.index !== ' ' && file.index !== '?') {
+      const staged = await this.run(['diff', '--cached', '--no-color', '--', ...paths], true);
+      if (staged) sections.push(staged);
+    }
+    if (file.index === '?') {
+      const untracked = await this.run(['diff', '--no-index', '--no-color', '--', '/dev/null', file.path], true);
+      if (untracked) sections.push(untracked);
+    } else if (file.worktree !== ' ') {
+      const unstaged = await this.run(['diff', '--no-color', '--', ...paths], true);
+      if (unstaged) sections.push(unstaged);
+    }
+    return sections.join('\n\n');
+  }
   commit(message: string): Promise<string> { return this.run(['commit', '-m', message]); }
   pull(): Promise<string> { return this.run(['pull']); }
   async push(): Promise<string> {

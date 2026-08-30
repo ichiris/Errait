@@ -18,10 +18,15 @@ describe('Git parsers', () => {
   });
 
   it('parses modified, staged and untracked paths', () => {
-    expect(parseStatus('M  staged.ts\n M changed.ts\n?? new.ts')).toEqual([
+    expect(parseStatus('M  staged.ts\n M changed.ts\n?? new.ts\nR  old.ts -> renamed.ts')).toEqual([
       { index: 'M', worktree: ' ', path: 'staged.ts' },
       { index: ' ', worktree: 'M', path: 'changed.ts' },
       { index: '?', worktree: '?', path: 'new.ts' },
+      { index: 'R', worktree: ' ', path: 'renamed.ts', originalPath: 'old.ts' },
+    ]);
+    expect(parseStatus('?? 文件 name.txt\0R  renamed file.txt\0old file.txt\0')).toEqual([
+      { index: '?', worktree: '?', path: '文件 name.txt' },
+      { index: 'R', worktree: ' ', path: 'renamed file.txt', originalPath: 'old file.txt' },
     ]);
   });
 
@@ -77,6 +82,38 @@ describe('GitClient', () => {
     await client.setRemoteUrl('origin', bare);
     await client.removeRemote('origin');
     expect((await client.status(20)).remotes).toEqual([]);
+  });
+
+  it('shows diffs and stages or unstages individual files', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'errait-status-'));
+    temporaryDirectories.push(directory);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: directory });
+    execFileSync('git', ['config', 'user.name', 'Errait Test'], { cwd: directory });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: directory });
+    fs.writeFileSync(path.join(directory, 'tracked.txt'), 'first\n');
+    execFileSync('git', ['add', 'tracked.txt'], { cwd: directory });
+    execFileSync('git', ['commit', '-m', 'Initial'], { cwd: directory });
+    fs.writeFileSync(path.join(directory, 'tracked.txt'), 'first\nsecond\n');
+    fs.writeFileSync(path.join(directory, 'new.txt'), 'new file\n');
+
+    const client = new GitClient(directory);
+    await client.discover();
+    let files = (await client.status(20)).files;
+    const tracked = files.find((file) => file.path === 'tracked.txt')!;
+    const untracked = files.find((file) => file.path === 'new.txt')!;
+    expect(await client.fileDiff(tracked)).toContain('+second');
+    expect(await client.fileDiff(untracked)).toContain('+new file');
+
+    await client.stageFile(untracked);
+    files = (await client.status(20)).files;
+    expect(files.find((file) => file.path === 'new.txt')?.index).toBe('A');
+    await client.unstageFile(files.find((file) => file.path === 'new.txt')!);
+    files = (await client.status(20)).files;
+    expect(files.find((file) => file.path === 'new.txt')?.index).toBe('?');
+
+    await client.stageAll();
+    await client.unstageAll();
+    expect((await client.status(20)).files.every((file) => file.index === ' ' || file.index === '?')).toBe(true);
   });
 
   it('clones and opens a repository', async () => {

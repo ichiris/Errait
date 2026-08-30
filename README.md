@@ -1,6 +1,6 @@
-# errait
+# Errait
 
-errait 是一个面向 Git 新手的终端图形客户端。它不会重新实现 Git，而是用清晰的提交拓扑、状态说明和可选择的操作来安全地调用本机 Git。
+Errait 是一个面向 Git 新手的终端图形客户端。它不会重新实现 Git，而是用清晰的提交拓扑、状态说明和可选择的操作来安全地调用本机 Git。
 
 当前版本：`0.0.1-alpha`
 
@@ -8,6 +8,7 @@ errait 是一个面向 Git 新手的终端图形客户端。它不会重新实�
 
 - 常驻的全分支提交拓扑，可用方向键浏览提交并查看作者、日期、正文和变更统计
 - 克隆、初始化、暂存、提交、拉取、推送和获取远程更新
+- 独立的工作区状态页面，可查看逐文件差异，并按文件暂存或取消暂存；也支持全部暂存和全部取消暂存
 - 切换、创建、重命名和安全删除分支，以及添加、改址和移除远程仓库
 - 拉取、推送、初始化和退出前确认，Git 错误会在界面中完整展示
 - 以方向键、Enter 和 Esc 为主的交互；提交拓扑、操作和详情均可聚焦，长详情可滚动
@@ -62,6 +63,6 @@ errait /path/to/repository
 
 ## English
 
-errait is a visual terminal Git client for newcomers. It keeps the commit topology visible, explains repository state, and turns common Git workflows into arrow-key-driven choices.
+Errait is a visual terminal Git client for newcomers. It keeps the commit topology visible, explains repository state, and turns common Git workflows into arrow-key-driven choices.
 
 Run `npm install && npm run dev`, or see `errait --help` after installation. The interface language can be changed under Settings & About.

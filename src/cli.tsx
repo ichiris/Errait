@@ -19,7 +19,7 @@ let activeTheme = getTheme(config.theme);
 
 function usage(): string {
   return [
-    `errait ${VERSION}`,
+    `Errait ${VERSION}`,
     '',
     translate(config.language, 'cliUsage'),
     '',
@@ -51,7 +51,7 @@ const screen = blessed.screen({
   smartCSR: true,
   useBCE: true,
   fullUnicode: true,
-  title: `errait ${VERSION}`,
+  title: `Errait ${VERSION}`,
   dockBorders: true,
   style: { fg: activeTheme.text, bg: activeTheme.crust },
 });

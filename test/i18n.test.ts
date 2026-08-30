@@ -7,6 +7,8 @@ describe('translate', () => {
     expect(translate('en', 'actionCommit')).toBe('Create commit');
     expect(translate('zh-TW', 'actionCommit')).toBe('建立提交');
     expect(translate('ja', 'actionCommit')).toBe('コミットを作成');
+    expect(translate('en', 'actionStatus')).toBe('Working tree status');
+    expect(translate('en', 'actionQuit')).toBe('Quit Errait');
   });
 
   it('interpolates named values', () => {

@@ -16,6 +16,7 @@ export interface FileChange {
   index: string;
   worktree: string;
   path: string;
+  originalPath?: string;
 }
 
 export interface RemoteInfo {

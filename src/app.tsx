@@ -5,14 +5,14 @@ import { GitClient } from './git';
 import { translate, type MessageKey } from './i18n';
 import { visibleWindow } from './layout';
 import { getTheme, panelStyle, type Theme } from './theme';
-import type { AppConfig, CommitDetail, Language, RepositoryStatus, ThemeName } from './types';
+import type { AppConfig, CommitDetail, FileChange, Language, RepositoryStatus, ThemeName } from './types';
 
 type Area = 'graph' | 'actions' | 'detail';
 type TextInputModal = 'commit' | 'newBranch' | 'renameBranch' | 'cloneUrl' | 'cloneDestination' | 'remoteName' | 'remoteUrl' | 'setRemoteUrl';
 type Modal = null
   | { type: TextInputModal }
   | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void> }
-  | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'settings' | 'languages' | 'themes' }
+  | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'changeActions' | 'settings' | 'languages' | 'themes' }
   | { type: 'message'; title: MessageKey; text: string };
 
 const areas: Area[] = ['graph', 'actions', 'detail'];
@@ -67,6 +67,7 @@ export class App extends React.Component<Props, State> {
 
   private input?: blessed.Widgets.TextboxElement;
   private detailPanel?: blessed.Widgets.ScrollableTextElement;
+  private messagePanel?: blessed.Widgets.ScrollableTextElement;
   private detailRequest = 0;
   private flashTimer?: ReturnType<typeof setTimeout>;
   private resizeTimer?: ReturnType<typeof setTimeout>;
@@ -74,6 +75,8 @@ export class App extends React.Component<Props, State> {
   private pendingRemoteName = '';
   private selectedBranch = '';
   private selectedRemote = '';
+  private selectedFile?: FileChange;
+  private selectedFileIndex = 0;
 
   componentDidMount(): void {
     this.props.screen.on('keypress', this.handleKey);
@@ -88,6 +91,9 @@ export class App extends React.Component<Props, State> {
         this.input?.focus();
         this.props.screen.render();
       }, 0);
+    }
+    if (this.state.modal !== previous.modal && this.state.modal?.type === 'message') {
+      this.messagePanel?.setScroll(0);
     }
   }
 
@@ -130,7 +136,17 @@ export class App extends React.Component<Props, State> {
 
   private actions(): MessageKey[] {
     if (!this.state.repositoryDetected) return ['actionInit', 'actionClone', 'actionSettings', 'actionQuit'];
-    return ['actionRefresh', 'actionStageAll', 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionRemotes', 'actionSettings', 'actionQuit'];
+    const actions: MessageKey[] = ['actionRefresh', 'actionStatus', 'actionStageAll'];
+    if (this.state.repository?.files.some((file) => file.index !== ' ' && file.index !== '?')) actions.push('actionUnstageAll');
+    return [...actions, 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionRemotes', 'actionSettings', 'actionQuit'];
+  }
+
+  private changeActions(file = this.selectedFile): MessageKey[] {
+    if (!file) return [];
+    const actions: MessageKey[] = ['changeViewDiff'];
+    if (file.index === '?' || file.worktree !== ' ') actions.push('changeStageFile');
+    if (file.index !== ' ' && file.index !== '?') actions.push('changeUnstageFile');
+    return actions;
   }
 
   private refresh = async (announce = true): Promise<void> => {
@@ -192,11 +208,30 @@ export class App extends React.Component<Props, State> {
     }
   };
 
+  private openChanges = async (): Promise<void> => {
+    this.setState({ busy: 'actionStatus' });
+    try {
+      const repository = await this.props.client.status(this.state.config.maxCommits);
+      this.setState({
+        busy: undefined,
+        repository,
+        modalIndex: 0,
+        modal: repository.files.length
+          ? { type: 'changes' }
+          : { type: 'message', title: 'changesTitle', text: this.t('noChanges') },
+      });
+    } catch (error) {
+      this.showError(error);
+    }
+  };
+
   private activateAction(): void {
     const action = this.actions()[this.state.actionIndex];
     switch (action) {
       case 'actionRefresh': void this.refresh(); break;
+      case 'actionStatus': void this.openChanges(); break;
       case 'actionStageAll': void this.run(action, () => this.props.client.stageAll(), 'successStage'); break;
+      case 'actionUnstageAll': void this.run(action, () => this.props.client.unstageAll(), 'successUnstageAll'); break;
       case 'actionCommit': this.setState({ modal: { type: 'commit' } }); break;
       case 'actionPull': this.confirm('confirmPull', () => this.run(action, () => this.props.client.pull(), 'successPull')); break;
       case 'actionPush': this.confirm('confirmPush', () => this.run(action, () => this.props.client.push(), 'successPush')); break;
@@ -267,13 +302,19 @@ export class App extends React.Component<Props, State> {
     if (key.name === 'escape') {
       if (modal.type === 'branchActions') this.setState({ modal: { type: 'branches' }, modalIndex: 0 });
       else if (modal.type === 'remoteActions') this.setState({ modal: { type: 'remotes' }, modalIndex: 0 });
+      else if (modal.type === 'changeActions') this.setState({ modal: { type: 'changes' }, modalIndex: this.selectedFileIndex });
       else if (modal.type === 'languages') this.setState({ modal: { type: 'settings' }, modalIndex: 0 });
       else if (modal.type === 'themes') this.setState({ modal: { type: 'settings' }, modalIndex: 1 });
       else this.setState({ modal: null });
       return;
     }
     if (modal.type === 'message') {
-      if (key.name === 'enter') this.setState({ modal: null });
+      if (key.name === 'up' || key.name === 'down') {
+        this.messagePanel?.scroll(key.name === 'up' ? -1 : 1);
+        this.props.screen.render();
+      } else if (key.name === 'enter') {
+        this.setState({ modal: null });
+      }
       return;
     }
     if (modal.type === 'confirm') {
@@ -282,6 +323,8 @@ export class App extends React.Component<Props, State> {
     }
     const count = modal.type === 'branches' ? (this.state.repository?.branches.length || 0) + 1
       : modal.type === 'remotes' ? (this.state.repository?.remotes.length || 0) + 1
+      : modal.type === 'changes' ? (this.state.repository?.files.length || 0)
+      : modal.type === 'changeActions' ? this.changeActions().length
       : modal.type === 'settings' || modal.type === 'languages' || modal.type === 'themes' ? 4
       : modal.type === 'branchActions' || modal.type === 'remoteActions' ? 3
       : 0;
@@ -293,6 +336,8 @@ export class App extends React.Component<Props, State> {
       else if (modal.type === 'branchActions') this.activateBranchAction();
       else if (modal.type === 'remotes') this.activateRemote();
       else if (modal.type === 'remoteActions') this.activateRemoteAction();
+      else if (modal.type === 'changes') this.activateChange();
+      else if (modal.type === 'changeActions') this.activateChangeAction();
       else if (modal.type === 'languages') this.activateLanguage();
       else if (modal.type === 'themes') this.activateTheme();
       else this.activateSetting();
@@ -344,6 +389,37 @@ export class App extends React.Component<Props, State> {
       this.setState({ modal: { type: 'setRemoteUrl' } });
     } else {
       this.confirm('confirmRemoveRemote', () => this.run('actionRemotes', () => this.props.client.removeRemote(remote), 'successRemoveRemote', { remote }), { remote });
+    }
+  }
+
+  private activateChange(): void {
+    const file = this.state.repository?.files[this.state.modalIndex];
+    if (!file) return;
+    this.selectedFile = file;
+    this.selectedFileIndex = this.state.modalIndex;
+    this.setState({ modal: { type: 'changeActions' }, modalIndex: 0 });
+  }
+
+  private activateChangeAction(): void {
+    const file = this.selectedFile;
+    const action = this.changeActions()[this.state.modalIndex];
+    if (!file || !action) return;
+    if (action === 'changeViewDiff') {
+      void this.viewFileDiff(file);
+    } else if (action === 'changeStageFile') {
+      void this.run('actionStatus', () => this.props.client.stageFile(file), 'successStageFile', { file: file.path });
+    } else if (action === 'changeUnstageFile') {
+      void this.run('actionStatus', () => this.props.client.unstageFile(file), 'successUnstageFile', { file: file.path });
+    }
+  }
+
+  private async viewFileDiff(file: FileChange): Promise<void> {
+    this.setState({ busy: 'actionStatus' });
+    try {
+      const text = await this.props.client.fileDiff(file);
+      this.setState({ busy: undefined, modal: { type: 'message', title: 'diffTitle', text: text || this.t('noDiff') } });
+    } catch (error) {
+      this.showError(error);
     }
   }
 
@@ -470,24 +546,39 @@ export class App extends React.Component<Props, State> {
     });
   }
 
-  private fileSummary(): string {
+  private fileState(file: FileChange): string {
+    if (file.index === '?') return this.t('untracked');
+    const states: string[] = [];
+    if (file.index !== ' ') states.push(this.t('staged'));
+    if (file.worktree !== ' ') states.push(this.t('unstaged'));
+    return states.join(' + ') || this.t('unchanged');
+  }
+
+  private formatFile(file: FileChange): string {
+    const renamed = file.originalPath ? `${file.originalPath} → ${file.path}` : file.path;
+    return `${file.index}${file.worktree} ${renamed} (${this.fileState(file)})`;
+  }
+
+  private fileSummary(limit = 8): string {
     const files = this.state.repository?.files || [];
     if (!files.length) return this.t('clean');
-    return files.slice(0, 6).map((file) => {
-      const state = file.index === '?' ? this.t('untracked') : file.index !== ' ' ? this.t('staged') : this.t('unstaged');
-      return `${file.index}${file.worktree} ${file.path} (${state})`;
-    }).join('\n');
+    const lines = files.slice(0, limit).map((file) => this.formatFile(file));
+    if (files.length > limit) lines.push(this.t('moreFiles', { count: files.length - limit }));
+    return lines.join('\n');
   }
 
   private detailText(): string {
     const detail = this.state.detail;
-    if (!detail) return `${this.t('detailSelect')}\n\n${this.fileSummary()}`;
+    const worktree = `${this.t('worktreeTitle')}\n${this.fileSummary()}`;
+    if (!detail) return `${worktree}\n\n${this.t('detailSelect')}`;
     return [
+      worktree,
+      '',
+      this.t('selectedCommitTitle'),
       `${this.t('commit')}: ${detail.hash}`,
       `${this.t('author')}: ${detail.author} <${detail.email}>`,
       `${this.t('date')}: ${detail.date}`,
       '', detail.subject, detail.body, detail.stats,
-      '', `${this.t('files')}:`, this.fileSummary(),
     ].filter((value, index, values) => value !== '' || values[index - 1] !== '').join('\n');
   }
 
@@ -528,8 +619,9 @@ export class App extends React.Component<Props, State> {
     }
     if (modal.type === 'message') {
       return <box {...common} height={12} label={this.t(modal.title)}>
-        <scrollabletext top={1} left={2} right={2} bottom={2} content={modal.text} scrollable style={{ fg: theme.text, bg: theme.base }} />
-        <blessed-text bottom={0} left={2} content={this.t('closeHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
+        <scrollabletext ref={(node: blessed.Widgets.ScrollableTextElement | null) => { this.messagePanel = node || undefined; }}
+          top={1} left={2} right={2} bottom={2} content={modal.text} scrollable style={{ fg: theme.text, bg: theme.base }} />
+        <blessed-text bottom={0} left={2} content={this.t('messageScrollHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
       </box>;
     }
     let title: MessageKey = 'settingsTitle';
@@ -546,6 +638,12 @@ export class App extends React.Component<Props, State> {
     } else if (modal.type === 'remoteActions') {
       title = 'remoteActionsTitle';
       items = [this.t('remoteFetch'), this.t('remoteSetUrl'), this.t('remoteRemove')];
+    } else if (modal.type === 'changes') {
+      title = 'changesTitle';
+      items = (this.state.repository?.files || []).map((file) => this.formatFile(file));
+    } else if (modal.type === 'changeActions') {
+      title = 'changeActionsTitle';
+      items = this.changeActions().map((action) => this.t(action));
     } else if (modal.type === 'languages') {
       title = 'languagesTitle';
       items = languageOptions.map((option) => this.t(option.label));
@@ -587,7 +685,7 @@ export class App extends React.Component<Props, State> {
     const fileText = repo?.files.length ? this.t('changedFiles', { count: repo.files.length }) : this.t('clean');
     const syncText = this.t('sync', { ahead: repo?.ahead || 0, behind: repo?.behind || 0 });
     const status = this.state.busy ? this.t('busy', { action: this.t(this.state.busy) }) : this.state.flash || this.t('statusLine', { files: fileText, sync: syncText });
-    return <box width="100%" height="100%" style={{ fg: theme.text, bg: theme.crust }}>
+    return <box key={this.state.config.theme} width="100%" height="100%" style={{ fg: theme.text, bg: theme.crust }}>
       <box top={0} left={0} width="100%" height="66%" border={{ type: 'line' }} label={this.t('graphTitle', { branch })}
         style={{ ...panelStyle(theme), border: { fg: this.state.area === 'graph' ? theme.mauve : theme.surface2, bg: theme.base } }}>
         {this.renderGraph()}
