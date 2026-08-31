@@ -1,9 +1,67 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { CommitDetail, CommitNode, FileChange, RemoteInfo, RepositoryStatus, TagInfo } from './types';
 
 const execFileAsync = promisify(execFile);
+const maxCommandOutput = 10 * 1024 * 1024;
+
+export interface OperationProgress {
+  message: string;
+  percent?: number;
+}
+
+export function parseOperationProgress(output: string): OperationProgress | undefined {
+  const clean = output
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[^\S\r\n]+/g, ' ');
+  const message = clean.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean).pop();
+  if (!message) return undefined;
+  const match = /(\d{1,3})(?:\.\d+)?%/.exec(message);
+  const percent = match ? Math.max(0, Math.min(100, Number(match[1]))) : undefined;
+  return { message: message.slice(-500), ...(percent === undefined ? {} : { percent }) };
+}
+
+function executeWithProgress(
+  command: string,
+  args: string[],
+  cwd: string,
+  onProgress?: (progress: OperationProgress) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const collect = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
+      const text = chunk.toString();
+      if (target === 'stdout') stdout = (stdout + text).slice(-maxCommandOutput);
+      else stderr = (stderr + text).slice(-maxCommandOutput);
+      const progress = parseOperationProgress(text);
+      if (progress) onProgress?.(progress);
+    };
+    child.stdout?.on('data', (chunk: Buffer) => collect('stdout', chunk));
+    child.stderr?.on('data', (chunk: Buffer) => collect('stderr', chunk));
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      reject(new GitError(error.message));
+    });
+    child.once('close', (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) resolve(stdout.trimEnd());
+      else {
+        const message = (stderr || stdout || `${command} exited with code ${code ?? 'unknown'}.`).trim();
+        reject(new GitError(message, stderr));
+      }
+    });
+  });
+}
 
 export class GitError extends Error {
   constructor(message: string, public readonly stderr = '') {
@@ -108,7 +166,7 @@ export class GitClient {
         cwd: this.root || this.cwd,
         encoding: 'utf8',
         windowsHide: true,
-        maxBuffer: 10 * 1024 * 1024,
+        maxBuffer: maxCommandOutput,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       });
       return result.stdout.trimEnd();
@@ -134,12 +192,13 @@ export class GitClient {
     return 'sudo apt-get update && sudo apt-get install -y git';
   }
 
-  async installGitAutomatically(): Promise<void> {
+  async installGitAutomatically(onProgress?: (progress: OperationProgress) => void): Promise<void> {
     if (process.platform === 'win32') {
-      await execFileAsync('winget', [
+      onProgress?.({ message: 'Starting Windows Package Manager…' });
+      await executeWithProgress('winget', [
         'install', '--id', 'Git.Git', '-e', '--source', 'winget',
         '--accept-package-agreements', '--accept-source-agreements',
-      ], { cwd: this.cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+      ], this.cwd, onProgress);
       return;
     }
     if (process.platform !== 'linux') throw new GitError('Automatic Git installation is only supported on Windows and Linux.');
@@ -160,7 +219,8 @@ export class GitClient {
       const command = isRoot ? candidate.command : 'sudo';
       const args = isRoot ? candidate.args : ['-n', candidate.command, ...candidate.args];
       try {
-        await execFileAsync(command, args, { cwd: this.cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+        onProgress?.({ message: `Starting ${candidate.command}…` });
+        await executeWithProgress(command, args, this.cwd, onProgress);
         return;
       } catch (error) {
         const problem = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
@@ -299,12 +359,13 @@ export class GitClient {
   setRemoteUrl(name: string, url: string): Promise<string> { return this.run(['remote', 'set-url', name, url]); }
   removeRemote(name: string): Promise<string> { return this.run(['remote', 'remove', name]); }
 
-  async clone(url: string, destination?: string): Promise<string> {
+  async clone(url: string, destination?: string, onProgress?: (progress: OperationProgress) => void): Promise<string> {
     const targetName = destination?.trim() || inferCloneDirectory(url);
     if (!targetName) throw new GitError('Unable to determine the clone destination.');
-    const args = ['clone', '--', url];
+    const args = ['clone', '--progress', '--', url];
     if (destination?.trim()) args.push(destination.trim());
-    const result = await this.run(args);
+    onProgress?.({ message: `Cloning into '${targetName}'…`, percent: 0 });
+    const result = await executeWithProgress('git', args, this.root || this.cwd, onProgress);
     this.cwd = path.resolve(this.cwd, targetName);
     this.root = undefined;
     if (!(await this.discover())) throw new GitError('The cloned repository could not be opened.');

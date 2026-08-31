@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GitClient, inferCloneDirectory, parseLog, parseRemotes, parseStatus, parseTags } from '../src/git';
+import { GitClient, inferCloneDirectory, parseLog, parseOperationProgress, parseRemotes, parseStatus, parseTags } from '../src/git';
 
 const temporaryDirectories: string[] = [];
 
@@ -40,6 +40,14 @@ describe('Git parsers', () => {
       { name: 'v2.0.0', target: '1234567', subject: 'Release 2' },
       { name: 'v1.0.0', target: '7654321', subject: 'Release 1' },
     ]);
+  });
+
+  it('parses command progress output', () => {
+    expect(parseOperationProgress('\u001b[32mReceiving objects: 42% (21/50)\u001b[0m\r')).toEqual({
+      message: 'Receiving objects: 42% (21/50)',
+      percent: 42,
+    });
+    expect(parseOperationProgress('Preparing package manager…')).toEqual({ message: 'Preparing package manager…' });
   });
 });
 
@@ -173,8 +181,10 @@ describe('GitClient', () => {
     execFileSync('git', ['commit', '--allow-empty', '-m', 'Clone me'], { cwd: source });
 
     const client = new GitClient(parent);
-    await client.clone(source, 'copy');
+    const progress: string[] = [];
+    await client.clone(source, 'copy', (update) => progress.push(update.message));
     expect(client.root).toBe(path.join(parent, 'copy'));
     expect((await client.status(20)).commits[0].subject).toBe('Clone me');
+    expect(progress.some((message) => message.includes("Cloning into 'copy'"))).toBe(true);
   });
 });

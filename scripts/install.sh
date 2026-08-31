@@ -15,14 +15,22 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 mkdir -p "$install_directory"
-if [ -n "$source_file" ]; then
-  install -m 755 "$source_file" "$executable"
+is_update=false
+if [ -f "$executable" ]; then
+  is_update=true
+  printf '%s\n' "Updating Errait..."
 else
-  temporary_file="$(mktemp)"
-  printf '%s\n' "Downloading Errait..."
-  curl -fL "$download_url" -o "$temporary_file"
-  install -m 755 "$temporary_file" "$executable"
+  printf '%s\n' "Installing Errait..."
 fi
+temporary_file="$(mktemp "$install_directory/.errait.XXXXXX")"
+if [ -n "$source_file" ]; then
+  cp "$source_file" "$temporary_file"
+else
+  curl -fL "$download_url" -o "$temporary_file"
+fi
+chmod 755 "$temporary_file"
+mv -f "$temporary_file" "$executable"
+temporary_file=""
 
 case ":$PATH:" in
   *":$install_directory:"*) ;;
@@ -39,5 +47,9 @@ case ":$PATH:" in
     ;;
 esac
 
-printf '%s\n' "Errait installed at $executable"
+if [ "$is_update" = true ]; then
+  printf '%s\n' "Errait updated at $executable"
+else
+  printf '%s\n' "Errait installed at $executable"
+fi
 printf '%s\n' "Reopen the terminal (or source ~/.profile) and run: errait"

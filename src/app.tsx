@@ -1,7 +1,7 @@
 import React from 'react';
 import type blessed from 'blessed';
 import { saveConfig } from './config';
-import { GitClient } from './git';
+import { GitClient, type OperationProgress } from './git';
 import { translate, type MessageKey } from './i18n';
 import { visibleWindow } from './layout';
 import { getTheme, panelStyle, type Theme } from './theme';
@@ -14,6 +14,7 @@ type Modal = null
   | { type: TextInputModal }
   | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void> }
   | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'commitActions' | 'resetModes' | 'tags' | 'tagActions' | 'settings' | 'languages' | 'themes' | 'gitInstall' }
+  | { type: 'progress'; title: MessageKey; lines: string[]; percent?: number }
   | { type: 'message'; title: MessageKey; text: string; returnTo?: 'changes' };
 
 const areas: Area[] = ['graph', 'actions', 'detail'];
@@ -145,6 +146,27 @@ export class App extends React.Component<Props, State> {
     }, 2000);
   }
 
+  private startProgress(action: MessageKey): void {
+    this.clearFlashTimer();
+    this.setState({
+      busy: action,
+      flash: undefined,
+      modal: { type: 'progress', title: action, lines: [this.t('busy', { action: this.t(action) })] },
+    });
+  }
+
+  private updateProgress(title: MessageKey, progress: OperationProgress): void {
+    this.setState((state) => {
+      const current = state.modal?.type === 'progress' && state.modal.title === title
+        ? state.modal
+        : { type: 'progress' as const, title, lines: [] };
+      const lines = progress.message && current.lines[current.lines.length - 1] !== progress.message
+        ? [...current.lines, progress.message].slice(-6)
+        : current.lines;
+      return { modal: { type: 'progress', title, lines, percent: progress.percent ?? current.percent } };
+    });
+  }
+
   private t = (key: MessageKey, values?: Record<string, string | number>): string =>
     translate(this.state.config.language, key, values);
 
@@ -233,6 +255,25 @@ export class App extends React.Component<Props, State> {
       const repository = detected ? await this.props.client.status(this.state.config.maxCommits) : undefined;
       this.setState({ busy: undefined, repositoryDetected: detected, repository, commitIndex: 0 }, () => {
         this.showFlash(this.t(success, values));
+      });
+      if (repository?.commits[0]) void this.loadDetail(repository.commits[0]);
+    } catch (error) {
+      this.showError(error);
+    }
+  };
+
+  private runWithProgress = async (
+    action: MessageKey,
+    operation: (onProgress: (progress: OperationProgress) => void) => Promise<unknown>,
+    success: MessageKey,
+  ): Promise<void> => {
+    this.startProgress(action);
+    try {
+      await operation((progress) => this.updateProgress(action, progress));
+      const detected = await this.props.client.discover();
+      const repository = detected ? await this.props.client.status(this.state.config.maxCommits) : undefined;
+      this.setState({ busy: undefined, modal: null, repositoryDetected: detected, repository, commitIndex: 0 }, () => {
+        this.showFlash(this.t(success));
       });
       if (repository?.commits[0]) void this.loadDetail(repository.commits[0]);
     } catch (error) {
@@ -535,13 +576,16 @@ export class App extends React.Component<Props, State> {
   }
 
   private async installGit(): Promise<void> {
-    this.setState({ busy: 'actionInstallGit', modal: null });
+    this.startProgress('actionInstallGit');
     try {
-      await this.props.client.installGitAutomatically();
+      await this.props.client.installGitAutomatically((progress) => this.updateProgress('actionInstallGit', progress));
       const available = await this.props.client.isAvailable();
-      this.setState({ busy: undefined, gitAvailable: available }, () => {
+      this.setState({
+        busy: undefined,
+        gitAvailable: available,
+        modal: available ? null : { type: 'message', title: 'gitInstallTitle', text: this.t('gitInstallRestart') },
+      }, () => {
         if (available) void this.refresh(false);
-        else this.setState({ modal: { type: 'message', title: 'gitInstallTitle', text: this.t('gitInstallRestart') } });
       });
     } catch (error) {
       this.showError(error);
@@ -700,7 +744,11 @@ export class App extends React.Component<Props, State> {
         this.setState({ modal: { type: 'cloneDestination' } });
         break;
       case 'cloneDestination':
-        void this.run('actionClone', () => this.props.client.clone(this.pendingCloneUrl, text || undefined), 'successClone');
+        void this.runWithProgress(
+          'actionClone',
+          (onProgress) => this.props.client.clone(this.pendingCloneUrl, text || undefined, onProgress),
+          'successClone',
+        );
         break;
       case 'remoteName':
         if (!text) return invalid('remoteNameEmpty');
@@ -879,6 +927,19 @@ export class App extends React.Component<Props, State> {
         }} top={3} left={4} right={2} height={1} inputOnFocus keys mouse={false}
           style={{ fg: theme.text, bg: theme.base }} />
         <blessed-text bottom={0} left={2} content={this.t('confirmHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
+      </box>;
+    }
+    if (modal.type === 'progress') {
+      const barWidth = 32;
+      const filled = modal.percent === undefined ? 0 : Math.round((modal.percent / 100) * barWidth);
+      const bar = modal.percent === undefined
+        ? ''
+        : `[${'#'.repeat(filled)}${'-'.repeat(barWidth - filled)}] ${modal.percent}%`;
+      return <box key="progress-modal" {...common} height={12} label={this.t(modal.title)}>
+        <scrollabletext top={1} left={2} right={2} bottom={3} content={modal.lines.join('\n')} scrollable
+          style={{ fg: theme.text, bg: theme.base }} />
+        {bar && <blessed-text bottom={1} left={2} content={bar} style={{ fg: theme.teal, bg: theme.base, bold: true }} />}
+        <blessed-text bottom={0} left={2} content={this.t('progressHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
       </box>;
     }
     if (modal.type === 'confirm') {
