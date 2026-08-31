@@ -29,40 +29,16 @@ Errait 是一个在终端中运行的可视化 Git 客户端，主要面向刚�
 
 ## 安装
 
-### Windows
-
-从项目的 [Releases 页面](https://github.com/ichiris/errait/releases)下载 `errait-windows-x64.exe`，可以直接运行，也可以把它重命名为 `errait.exe` 后放入 PATH 中的目录。
-
-如果同时下载了仓库中的安装脚本，可以让脚本复制程序并配置当前用户的 PATH：
+### Windows（PowerShell）
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Source .\errait-windows-x64.exe
+irm https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.ps1 | iex
 ```
-
-默认安装位置是 `%LOCALAPPDATA%\Programs\Errait`。安装完成后，重新打开终端即可使用 `errait` 命令。
 
 ### Linux x64
 
-下载 `errait-linux-x64` 后执行：
-
 ```bash
-chmod +x errait-linux-x64
-mkdir -p ~/.local/bin
-mv errait-linux-x64 ~/.local/bin/errait
-errait
-```
-
-如果 `~/.local/bin` 不在 PATH 中，请把它加入 shell 配置，然后重新打开终端。
-
-### 从源码运行
-
-如果当前版本还没有可下载的独立程序，可以从源码运行：
-
-```bash
-git clone https://github.com/ichiris/errait.git
-cd errait
-npm install
-npm run dev
+curl -fsSL https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.sh | sh
 ```
 
 ## 第一次使用
