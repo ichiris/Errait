@@ -16,4 +16,11 @@ describe('translate', () => {
   it('interpolates named values', () => {
     expect(translate('en', 'sync', { ahead: 2, behind: 1 })).toBe('2 ahead · 1 behind');
   });
+
+  it('keeps the missing Git notice concise in every language', () => {
+    expect(translate('zh-CN', 'gitNotInstalled')).toBe('未检测到 Git。');
+    expect(translate('en', 'gitNotInstalled')).toBe('Git was not found.');
+    expect(translate('zh-TW', 'gitNotInstalled')).toBe('未偵測到 Git。');
+    expect(translate('ja', 'gitNotInstalled')).toBe('Git が見つかりません。');
+  });
 });
