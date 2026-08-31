@@ -120,6 +120,56 @@ export class GitClient {
     }
   }
 
+  async isAvailable(): Promise<boolean> {
+    try {
+      await execFileAsync('git', ['--version'], { cwd: this.cwd, encoding: 'utf8', windowsHide: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  gitInstallCommand(): string {
+    if (process.platform === 'win32') return 'winget install --id Git.Git -e --source winget';
+    return 'sudo apt-get update && sudo apt-get install -y git';
+  }
+
+  async installGitAutomatically(): Promise<void> {
+    if (process.platform === 'win32') {
+      await execFileAsync('winget', [
+        'install', '--id', 'Git.Git', '-e', '--source', 'winget',
+        '--accept-package-agreements', '--accept-source-agreements',
+      ], { cwd: this.cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+      return;
+    }
+    if (process.platform !== 'linux') throw new GitError('Automatic Git installation is only supported on Windows and Linux.');
+    const candidates = [
+      { command: 'apt-get', args: ['install', '-y', 'git'] },
+      { command: 'dnf', args: ['install', '-y', 'git'] },
+      { command: 'pacman', args: ['-S', '--noconfirm', 'git'] },
+      { command: 'zypper', args: ['--non-interactive', 'install', 'git'] },
+      { command: 'apk', args: ['add', 'git'] },
+    ];
+    for (const candidate of candidates) {
+      try {
+        await execFileAsync(candidate.command, ['--version'], { encoding: 'utf8', windowsHide: true });
+      } catch {
+        continue;
+      }
+      const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+      const command = isRoot ? candidate.command : 'sudo';
+      const args = isRoot ? candidate.args : ['-n', candidate.command, ...candidate.args];
+      try {
+        await execFileAsync(command, args, { cwd: this.cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+        return;
+      } catch (error) {
+        const problem = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+        throw new GitError((problem.stderr || problem.stdout || problem.message).trim());
+      }
+    }
+    throw new GitError('No supported package manager was found. Install Git manually and restart Errait.');
+  }
+
   async discover(): Promise<boolean> {
     const root = await this.run(['rev-parse', '--show-toplevel'], true);
     this.root = root ? path.resolve(root) : undefined;
@@ -163,7 +213,7 @@ export class GitClient {
 
   async commitDetail(hash: string): Promise<CommitDetail> {
     const output = await this.run([
-      'show', '--no-color', '--date=iso-strict', '--stat',
+      'show', '--no-color', '--date=iso-strict', '--stat=44',
       '--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b%x1e', hash,
     ]);
     const marker = output.indexOf('\x1e');
@@ -195,17 +245,17 @@ export class GitClient {
       ? this.run(['restore', '--staged', '--', ...paths])
       : this.run(['rm', '--cached', '--force', '--ignore-unmatch', '--', ...paths]);
   }
-  async fileDiff(file: FileChange): Promise<string> {
+  async fileDiff(file: FileChange, scope?: 'staged' | 'unstaged'): Promise<string> {
     const paths = file.originalPath ? [file.originalPath, file.path] : [file.path];
     const sections: string[] = [];
-    if (file.index !== ' ' && file.index !== '?') {
+    if (scope !== 'unstaged' && file.index !== ' ' && file.index !== '?') {
       const staged = await this.run(['diff', '--cached', '--no-color', '--', ...paths], true);
       if (staged) sections.push(staged);
     }
-    if (file.index === '?') {
+    if (scope !== 'staged' && file.index === '?') {
       const untracked = await this.run(['diff', '--no-index', '--no-color', '--', '/dev/null', file.path], true);
       if (untracked) sections.push(untracked);
-    } else if (file.worktree !== ' ') {
+    } else if (scope !== 'staged' && file.worktree !== ' ') {
       const unstaged = await this.run(['diff', '--no-color', '--', ...paths], true);
       if (unstaged) sections.push(unstaged);
     }

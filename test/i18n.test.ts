@@ -9,7 +9,7 @@ describe('translate', () => {
     expect(translate('ja', 'actionCommit')).toBe('コミットを作成');
     expect(translate('en', 'actionStatus')).toBe('Working tree status');
     expect(translate('en', 'actionQuit')).toBe('Quit Errait');
-    expect(translate('en', 'directoryStatus', { directory: '/repo', status: 'clean' })).toBe('Current directory: /repo  |  clean');
+    expect(translate('en', 'directoryStatus', { directory: '/repo', status: 'clean' })).toBe('/repo  |  clean');
     expect(translate('ja', 'actionTags')).toBe('タグを管理');
   });
 

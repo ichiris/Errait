@@ -106,7 +106,10 @@ describe('GitClient', () => {
     const tracked = files.find((file) => file.path === 'tracked.txt')!;
     const untracked = files.find((file) => file.path === 'new.txt')!;
     expect(await client.fileDiff(tracked)).toContain('+second');
+    expect(await client.fileDiff(tracked, 'unstaged')).toContain('+second');
+    expect(await client.fileDiff(tracked, 'staged')).toBe('');
     expect(await client.fileDiff(untracked)).toContain('+new file');
+    expect(await client.fileDiff(untracked, 'unstaged')).toContain('+new file');
 
     await client.stageFile(untracked);
     files = (await client.status(20)).files;
