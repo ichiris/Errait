@@ -41,7 +41,7 @@ irm https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.sh | sh
 ```
 
-再次运行对应命令即可更新到最新版本。
+安装器会在交互式终端显示 Errait 点阵开场，确认后显示要安装的版本和下载进度。再次运行相同命令即可更新。自动化可设置 `ERRAIT_INSTALL_YES=1` 跳过确认。
 
 ## 第一次使用
 
