@@ -1,7 +1,8 @@
 import React from 'react';
 import type blessed from 'blessed';
 import { saveConfig } from './config';
-import { GitClient, type OperationProgress } from './git';
+import { GitClient, type IdentityField, type IdentityScope, type OperationProgress } from './git';
+import { canInstallGitHubCli, connectGitHub, findGitHubCli, findGitHubCredentialHelper, githubCommands, installGitHubCli, listGitHubAccounts, readGitHubUser, type GitHubCommand, type GitHubCredentialHelper } from './github';
 import { translate, type MessageKey } from './i18n';
 import { visibleWindow } from './layout';
 import { getTheme, panelStyle, type Theme } from './theme';
@@ -9,16 +10,18 @@ import { enableTextboxCursor } from './textbox';
 import type { AppConfig, CommitDetail, CommitNode, FileChange, Language, RepositoryStatus, TagInfo, ThemeName } from './types';
 
 type Area = 'graph' | 'actions' | 'detail';
-type TextInputModal = 'commit' | 'newBranch' | 'renameBranch' | 'cloneUrl' | 'cloneDestination' | 'remoteName' | 'remoteUrl' | 'setRemoteUrl' | 'tagName';
+type TextInputModal = 'commit' | 'newBranch' | 'renameBranch' | 'cloneUrl' | 'cloneDestination' | 'remoteName' | 'remoteUrl' | 'setRemoteUrl' | 'tagName' | 'identityName' | 'identityEmail';
+type AccountMenu = 'accounts' | 'identity' | 'github';
 type Modal = null
-  | { type: TextInputModal }
-  | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void> }
+  | { type: TextInputModal; initialValue?: string }
+  | { type: AccountMenu }
+  | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void>; returnTo?: AccountMenu }
   | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'commitActions' | 'resetModes' | 'tags' | 'tagActions' | 'settings' | 'languages' | 'themes' | 'gitInstall' }
   | { type: 'progress'; title: MessageKey; lines: string[]; percent?: number }
-  | { type: 'message'; title: MessageKey; text: string; returnTo?: 'changes' };
+  | { type: 'message'; title: MessageKey; text: string; returnTo?: 'changes' | AccountMenu };
 
 const areas: Area[] = ['graph', 'actions', 'detail'];
-const textInputModals = new Set<TextInputModal>(['commit', 'newBranch', 'renameBranch', 'cloneUrl', 'cloneDestination', 'remoteName', 'remoteUrl', 'setRemoteUrl', 'tagName']);
+const textInputModals = new Set<TextInputModal>(['commit', 'newBranch', 'renameBranch', 'cloneUrl', 'cloneDestination', 'remoteName', 'remoteUrl', 'setRemoteUrl', 'tagName', 'identityName', 'identityEmail']);
 const languageOptions: Array<{ language: Language; label: MessageKey }> = [
   { language: 'en', label: 'languageEnglish' },
   { language: 'zh-CN', label: 'languageSimplifiedChinese' },
@@ -59,6 +62,12 @@ interface State {
   unstagedIndex: number;
   stagedIndex: number;
   detailMaximized: boolean;
+  identityScope: IdentityScope;
+  identity: Record<IdentityField, string>;
+  githubUser?: string;
+  githubCli?: string;
+  githubHelper?: GitHubCredentialHelper;
+  githubAccounts?: string[];
 }
 
 export class App extends React.Component<Props, State> {
@@ -76,6 +85,8 @@ export class App extends React.Component<Props, State> {
     unstagedIndex: 0,
     stagedIndex: 0,
     detailMaximized: false,
+    identityScope: 'global',
+    identity: { name: '', email: '' },
   };
 
   private input?: blessed.Widgets.TextboxElement;
@@ -100,9 +111,11 @@ export class App extends React.Component<Props, State> {
   }
 
   componentDidUpdate(_: Props, previous: State): void {
-    if (this.state.modal !== previous.modal && this.state.modal && textInputModals.has(this.state.modal.type as TextInputModal)) {
+    const modal = this.state.modal;
+    if (modal !== previous.modal && modal && textInputModals.has(modal.type as TextInputModal)) {
       setTimeout(() => {
-        this.input?.setValue('');
+        if (this.state.modal !== modal) return;
+        this.input?.setValue('initialValue' in modal ? modal.initialValue ?? '' : '');
         this.input?.focus();
         this.props.screen.render();
       }, 0);
@@ -172,10 +185,10 @@ export class App extends React.Component<Props, State> {
 
   private actions(): MessageKey[] {
     if (!this.state.gitAvailable) return ['actionInstallGit', 'actionSettings', 'actionQuit'];
-    if (!this.state.repositoryDetected) return ['actionInit', 'actionClone', 'actionSettings', 'actionQuit'];
+    if (!this.state.repositoryDetected) return ['actionInit', 'actionClone', 'actionAccounts', 'actionSettings', 'actionQuit'];
     const actions: MessageKey[] = ['actionRefresh', 'actionStatus', 'actionStageAll'];
     if (this.state.repository?.files.some((file) => file.index !== ' ' && file.index !== '?')) actions.push('actionUnstageAll');
-    return [...actions, 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionTags', 'actionRemotes', 'actionSettings', 'actionQuit'];
+    return [...actions, 'actionCommit', 'actionPull', 'actionPush', 'actionFetch', 'actionBranches', 'actionTags', 'actionRemotes', 'actionAccounts', 'actionSettings', 'actionQuit'];
   }
 
   private unstagedFiles(repository = this.state.repository): FileChange[] {
@@ -316,6 +329,7 @@ export class App extends React.Component<Props, State> {
       case 'actionTags': this.setState({ modal: { type: 'tags' }, modalIndex: 0 }); break;
       case 'actionRemotes': this.setState({ modal: { type: 'remotes' }, modalIndex: 0 }); break;
       case 'actionClone': this.setState({ modal: { type: 'cloneUrl' } }); break;
+      case 'actionAccounts': this.setState({ modal: { type: 'accounts' }, modalIndex: 0 }); break;
       case 'actionSettings': this.setState({ modal: { type: 'settings' }, modalIndex: 0 }); break;
       case 'actionInit': this.confirm('confirmInit', () => this.run(action, () => this.props.client.initialize(), 'successInit')); break;
       case 'actionInstallGit': this.setState({ modal: { type: 'gitInstall' }, modalIndex: 0 }); break;
@@ -394,7 +408,8 @@ export class App extends React.Component<Props, State> {
     if (textInputModals.has(modal.type as TextInputModal)) {
       if (key.name === 'escape') {
         this.input?.cancel();
-        this.setState({ modal: null });
+        const inIdentity = modal.type === 'identityName' || modal.type === 'identityEmail';
+        this.setState({ modal: inIdentity ? { type: 'identity' } : null });
       }
       return;
     }
@@ -407,7 +422,7 @@ export class App extends React.Component<Props, State> {
         this.messagePanel?.scroll(key.name === 'up' ? -1 : 1);
         this.props.screen.render();
       } else if (key.name === 'enter' || key.name === 'escape') {
-        const nextModal: Modal = modal.returnTo === 'changes' ? { type: 'changes' } : null;
+        const nextModal: Modal = modal.returnTo ? { type: modal.returnTo } : null;
         this.setState({ modal: nextModal }, () => {
           this.props.screen.realloc();
           this.props.screen.render();
@@ -416,7 +431,9 @@ export class App extends React.Component<Props, State> {
       return;
     }
     if (key.name === 'escape') {
-      if (modal.type === 'branchActions') this.setState({ modal: { type: 'branches' }, modalIndex: 0 });
+      if (modal.type === 'identity' || modal.type === 'github') this.setState({ modal: { type: 'accounts' }, modalIndex: 0 });
+      else if (modal.type === 'confirm' && modal.returnTo) this.setState({ modal: { type: modal.returnTo } });
+      else if (modal.type === 'branchActions') this.setState({ modal: { type: 'branches' }, modalIndex: 0 });
       else if (modal.type === 'remoteActions') this.setState({ modal: { type: 'remotes' }, modalIndex: 0 });
       else if (modal.type === 'tagActions') this.setState({ modal: { type: 'tags' }, modalIndex: this.selectedTagIndex + 2 });
       else if (modal.type === 'resetModes') this.setState({ modal: { type: 'commitActions' }, modalIndex: this.commitActions().length - 1 });
@@ -429,7 +446,9 @@ export class App extends React.Component<Props, State> {
       if (key.name === 'enter') void modal.action();
       return;
     }
-    const count = modal.type === 'branches' ? (this.state.repository?.branches.length || 0) + 1
+    const accountItems = this.accountItems(modal.type);
+    const count = accountItems ? accountItems.length
+      : modal.type === 'branches' ? (this.state.repository?.branches.length || 0) + 1
       : modal.type === 'remotes' ? (this.state.repository?.remotes.length || 0) + 1
       : modal.type === 'commitActions' ? this.commitActions().length
       : modal.type === 'resetModes' ? 3
@@ -443,7 +462,8 @@ export class App extends React.Component<Props, State> {
       const delta = key.name === 'up' ? -1 : 1;
       this.setState({ modalIndex: Math.max(0, Math.min(count - 1, this.state.modalIndex + delta)) });
     } else if (key.name === 'enter') {
-      if (modal.type === 'branches') this.activateBranch();
+      if (accountItems) accountItems[this.state.modalIndex]?.activate();
+      else if (modal.type === 'branches') this.activateBranch();
       else if (modal.type === 'branchActions') this.activateBranchAction();
       else if (modal.type === 'remotes') this.activateRemote();
       else if (modal.type === 'remoteActions') this.activateRemoteAction();
@@ -702,6 +722,180 @@ export class App extends React.Component<Props, State> {
     });
   }
 
+  private accountItems(menu: string): Array<{ label: string; activate: () => void }> | undefined {
+    switch (menu) {
+      case 'accounts': {
+        const items = [{ label: this.t('identityGlobal'), activate: () => void this.openIdentity('global') }];
+        if (this.state.repositoryDetected) {
+          items.push({ label: this.t('identityLocal'), activate: () => void this.openIdentity('local') });
+        }
+        items.push({ label: this.t('githubAccount'), activate: () => void this.openGitHub() });
+        return items;
+      }
+      case 'identity':
+        return (['name', 'email'] as const).map((field) => ({
+          label: this.t(field === 'name' ? 'identityNameValue' : 'identityEmailValue', {
+            value: this.state.identity[field] || this.t(this.state.identityScope === 'local' ? 'identityInherited' : 'identityUnset'),
+          }),
+          activate: () => this.setState({ modal: {
+            type: field === 'name' ? 'identityName' : 'identityEmail', initialValue: this.state.identity[field],
+          } }),
+        }));
+      case 'github': {
+        const helper = this.state.githubHelper;
+        if (helper) {
+          return [
+            { label: this.t('githubSignIn'), activate: () => void this.signInWithCredentialManager() },
+            { label: this.t('githubSavedAccounts'), activate: () => void this.refreshCredentialManager(helper, true) },
+            { label: this.t('githubUseCli'), activate: () => void this.openGitHubCli() },
+          ];
+        }
+        if (!this.state.githubCli) {
+          return [{ label: this.t('githubInstallAndSignIn'), activate: () => void this.installAndConnectGitHub() }];
+        }
+        return [
+          { label: this.t('githubSignIn'), activate: () => void this.runGitHub('login') },
+          { label: this.t('githubSwitch'), activate: () => void this.runGitHub('switch') },
+          { label: this.t('githubSetup'), activate: () => this.confirmGitHub('setupGit', 'githubConfirmSetup') },
+          { label: this.t('githubSignOut'), activate: () => this.confirmGitHub('logout', 'githubConfirmSignOut') },
+        ];
+      }
+    }
+  }
+
+  private showAccountMessage(returnTo: AccountMenu, title: MessageKey, text: string): void {
+    this.setState({ busy: undefined, modal: { type: 'message', title, text, returnTo } });
+  }
+
+  private async openIdentity(scope: IdentityScope): Promise<void> {
+    this.setState({ busy: 'actionAccounts' });
+    try {
+      const identity = await this.props.client.readIdentity(scope);
+      this.setState({ busy: undefined, identityScope: scope, identity, modal: { type: 'identity' }, modalIndex: 0 });
+    } catch (error) {
+      this.showAccountMessage('accounts', 'errorTitle', String(error));
+    }
+  }
+
+  private async saveIdentity(field: IdentityField, value: string): Promise<void> {
+    if (/[\x00-\x1f\x7f<>]/.test(value) || (field === 'email' && value && !/^[^\s@]+@[^\s@]+$/.test(value))) {
+      this.showAccountMessage('identity', 'errorTitle', this.t(field === 'email' ? 'identityInvalidEmail' : 'identityInvalidName'));
+      return;
+    }
+    this.setState({ busy: 'actionAccounts' });
+    try {
+      await this.props.client.writeIdentity(this.state.identityScope, field, value);
+      this.setState(({ identity }) => ({ busy: undefined, identity: { ...identity, [field]: value }, modal: { type: 'identity' } }),
+        () => this.showFlash(this.t('identitySaved')));
+    } catch (error) {
+      this.showAccountMessage('identity', 'errorTitle', String(error));
+    }
+  }
+
+  private async openGitHub(): Promise<void> {
+    this.setState({ busy: 'githubAccount' });
+    const helper = await findGitHubCredentialHelper(this.githubDirectory());
+    if (helper) {
+      await this.refreshCredentialManager(helper);
+      return;
+    }
+    await this.openGitHubCli();
+  }
+
+  private githubDirectory(): string {
+    return this.props.client.root || this.props.client.cwd;
+  }
+
+  private async refreshCredentialManager(helper: GitHubCredentialHelper, showAccounts = false): Promise<void> {
+    this.setState({ busy: 'githubAccount' });
+    const accounts = await listGitHubAccounts(helper, this.githubDirectory()).catch(() => undefined);
+    const text = accounts?.length ? accounts.map((name) => `@${name}`).join('\n')
+      : this.t(accounts ? 'githubNoSavedAccounts' : 'githubCannotReadAccounts');
+    const modal: Modal = showAccounts
+      ? { type: 'message', title: 'githubSavedAccounts', text, returnTo: 'github' }
+      : { type: 'github' };
+    this.setState({ busy: undefined, githubHelper: helper, githubAccounts: accounts, modal, modalIndex: 0 });
+  }
+
+  private async signInWithCredentialManager(): Promise<void> {
+    const helper = this.state.githubHelper;
+    if (!helper) return;
+    this.clearFlashTimer();
+    this.setState({ busy: 'githubAccount', flash: undefined, modal: { type: 'progress', title: 'githubAccount', lines: [this.t('githubWaitingForBrowser')] } });
+    try {
+      await connectGitHub(helper, this.githubDirectory());
+    } catch {
+      this.showAccountMessage('github', 'errorTitle', this.t('githubBrowserFailed'));
+      return;
+    }
+    await this.refreshCredentialManager(helper, true);
+  }
+
+  private async openGitHubCli(): Promise<void> {
+    this.setState({ busy: 'githubAccount' });
+    const executable = await findGitHubCli();
+    if (executable) {
+      await this.refreshGitHub(executable);
+      return;
+    }
+    if (!canInstallGitHubCli()) {
+      this.showAccountMessage(this.state.githubHelper ? 'github' : 'accounts', 'githubAccount', this.t('githubMissingCli'));
+      return;
+    }
+    this.setState({ busy: undefined, githubHelper: undefined, githubCli: undefined, githubUser: undefined, modal: { type: 'github' }, modalIndex: 0 });
+  }
+
+  private async installAndConnectGitHub(): Promise<void> {
+    this.startProgress('githubInstallCli');
+    let executable: string;
+    try {
+      executable = await installGitHubCli();
+    } catch (error) {
+      this.showAccountMessage('github', 'errorTitle', `${this.t('githubInstallFailed')}\n\n${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    // A user who already authorized another installation can continue with that account.
+    if (await this.refreshGitHub(executable)) {
+      this.confirmGitHub('setupGit', 'githubConfirmSetup');
+    } else {
+      await this.runGitHub('login', executable);
+    }
+  }
+
+  private async refreshGitHub(executable: string): Promise<string | undefined> {
+    const githubUser = await readGitHubUser(executable).catch(() => undefined);
+    this.setState({ busy: undefined, githubHelper: undefined, githubCli: executable, githubUser, modal: { type: 'github' }, modalIndex: 0 });
+    return githubUser;
+  }
+
+  private confirmGitHub(command: GitHubCommand, message: MessageKey): void {
+    this.setState({ modal: { type: 'confirm', message, action: () => this.runGitHub(command), returnTo: 'github' } });
+  }
+
+  private async runGitHub(command: GitHubCommand, executable = this.state.githubCli): Promise<void> {
+    if (!executable) return;
+    this.setState({ busy: 'githubAccount', modal: { type: 'github' } });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // GitHub CLI needs the real terminal for its device code and account prompts.
+        const child = this.props.screen.spawn(executable, githubCommands[command], { stdio: 'inherit' });
+        // Keep neo-blessed from exiting Errait when Ctrl+C cancels the child command.
+        const cancel = (): void => { child.kill(); };
+        process.on('SIGINT', cancel);
+        child.once('close', () => process.off('SIGINT', cancel));
+        child.once('error', reject);
+        child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(this.t('githubCommandFailed'))));
+      });
+    } catch {
+      const githubUser = await readGitHubUser(executable).catch(() => undefined);
+      this.setState({ githubCli: executable, githubUser });
+      this.showAccountMessage('github', 'errorTitle', this.t('githubCommandFailed'));
+      return;
+    }
+    const githubUser = await this.refreshGitHub(executable);
+    if (command === 'login' && githubUser) this.confirmGitHub('setupGit', 'githubConfirmSetup');
+  }
+
   private activateSetting(): void {
     if (this.state.modalIndex === 0) {
       const modalIndex = Math.max(0, languageOptions.findIndex((option) => option.language === this.state.config.language));
@@ -726,6 +920,10 @@ export class App extends React.Component<Props, State> {
     if (!modal) return;
     const invalid = (message: MessageKey): void => this.setState({ modal: { type: 'message', title: 'errorTitle', text: this.t(message) } });
     switch (modal.type) {
+      case 'identityName':
+      case 'identityEmail':
+        void this.saveIdentity(modal.type === 'identityName' ? 'name' : 'email', text);
+        break;
       case 'commit':
         if (!text) return invalid('commitEmpty');
         void this.run('actionCommit', () => this.props.client.commit(text), 'successCommit');
@@ -858,6 +1056,8 @@ export class App extends React.Component<Props, State> {
       case 'remoteUrl':
       case 'setRemoteUrl': return { title: 'remoteUrlPrompt', placeholder: 'remoteUrlPlaceholder' };
       case 'tagName': return { title: 'tagNamePrompt', placeholder: 'tagNamePlaceholder' };
+      case 'identityName': return { title: 'identityNamePrompt', placeholder: 'identityInputHint' };
+      case 'identityEmail': return { title: 'identityEmailPrompt', placeholder: 'identityInputHint' };
     }
   }
 
@@ -972,7 +1172,12 @@ export class App extends React.Component<Props, State> {
     }
     let title: MessageKey = 'settingsTitle';
     let items: string[] = [];
-    if (modal.type === 'branches') {
+    const accountItems = this.accountItems(modal.type);
+    if (accountItems) {
+      title = modal.type === 'identity' ? (this.state.identityScope === 'global' ? 'identityGlobal' : 'identityLocal')
+        : modal.type === 'github' ? 'githubAccount' : 'actionAccounts';
+      items = accountItems.map((item) => item.label);
+    } else if (modal.type === 'branches') {
       title = 'branchesTitle';
       items = [this.t('createBranch'), ...(this.state.repository?.branches || []).map((branch) => `${branch}${branch === this.state.repository?.branch ? ` ${this.t('currentBranch')}` : ''}`)];
     } else if (modal.type === 'branchActions') {
@@ -1022,7 +1227,13 @@ export class App extends React.Component<Props, State> {
     const screenHeight = typeof this.props.screen.height === 'number' ? this.props.screen.height : Number(this.props.screen.height) || 24;
     const modalHeight = Math.max(6, Math.min(18, items.length + 5, screenHeight - 2));
     const { start, end } = visibleWindow(items.length, this.state.modalIndex, modalHeight - 4);
-    return <box key={`menu-${modal.type}`} {...common} height={modalHeight} label={this.t(title)}>
+    return <box key={`menu-${modal.type}`} {...common} height={modalHeight} label={` ${this.t(title).trim()} `}>
+      {modal.type === 'github' && <blessed-text top={0} left={2} right={2} height={1}
+        content={this.state.githubHelper
+          ? (this.state.githubAccounts ? this.t('githubSavedCount', { count: this.state.githubAccounts.length }) : this.t('githubCannotReadAccounts'))
+          : (this.state.githubUser ? this.t('githubActive', { user: this.state.githubUser })
+            : this.t(this.state.githubCli ? 'githubUnverified' : 'githubCliNotInstalled'))}
+        style={{ fg: theme.overlay1, bg: theme.base }} />}
       {items.slice(start, end).map((item, offset) => {
         const index = start + offset;
         const selected = index === this.state.modalIndex;

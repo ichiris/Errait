@@ -74,6 +74,14 @@ errait /path/to/repository
 
 ## 常见使用流程
 
+### 设置提交署名和 GitHub 账户
+
+在操作区打开「账户管理」，可以分别设置 Git 提交记录中的姓名和邮箱。全局设置用于本机账号下的仓库。当前仓库的设置优先，清空它即可移除该仓库的覆盖。修改只影响之后创建的提交。若希望 GitHub 将提交关联到你的个人资料，请使用账户已验证的邮箱，或 GitHub 提供的 `noreply` 地址。[GitHub 提交邮箱说明](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)
+
+在「操作 → 账户管理 → GitHub 账户」选择浏览器登录。若 Git 已为 GitHub 配置 Git Credential Manager，Errait 会打开浏览器并等待你完成授权，然后显示已保存的账号。Git 访问 GitHub 的 HTTPS 远程时会通过凭据助手使用这些账号。Git for Windows 自带 Git Credential Manager，安装时可选择启用。[GitHub 凭据说明](https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git?platform=windows)
+
+也可以使用 GitHub CLI（`gh`）登录、切换或退出账号。Windows 和 Linux 的 x64、ARM64 用户可以在菜单选择「安装 GitHub CLI 并登录」。Errait 会下载并校验官方版本，将它安装到自己的用户配置目录，然后继续授权。按 GitHub CLI 的提示在浏览器完成授权，回到 Errait 后可确认启用 GitHub HTTPS 凭据。SSH 远程使用 SSH 密钥。[GitHub CLI 凭据配置说明](https://cli.github.com/manual/gh_auth_setup-git)
+
 ### 查看并提交改动
 
 1. 在操作区选择“查看工作区状态”。

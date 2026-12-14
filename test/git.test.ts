@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitClient, inferCloneDirectory, parseLog, parseOperationProgress, parseRemotes, parseStatus, parseTags } from '../src/git';
 
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
 });
 
@@ -52,6 +53,30 @@ describe('Git parsers', () => {
 });
 
 describe('GitClient', () => {
+  it('edits global and repository commit identities and restores inheritance when cleared', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'errait-identity-'));
+    temporaryDirectories.push(directory);
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(directory, 'global.gitconfig'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const client = new GitClient(directory);
+
+    expect(await client.readIdentity('global')).toEqual({ name: '', email: '' });
+    await client.writeIdentity('global', 'name', '陈 Example');
+    await client.writeIdentity('global', 'email', 'global@example.com');
+    await client.initialize();
+    expect(await client.readIdentity('local')).toEqual({ name: '', email: '' });
+
+    await client.writeIdentity('local', 'name', '-Project Author');
+    await client.writeIdentity('local', 'email', '123+author@users.noreply.github.com');
+    expect(await client.readIdentity('local')).toEqual({ name: '-Project Author', email: '123+author@users.noreply.github.com' });
+    expect(await client.readIdentity('global')).toEqual({ name: '陈 Example', email: 'global@example.com' });
+
+    await client.writeIdentity('local', 'email', '');
+    await client.writeIdentity('local', 'email', '');
+    const effectiveEmail = execFileSync('git', ['config', '--get', 'user.email'], { cwd: directory, encoding: 'utf8' });
+    expect(effectiveEmail.trim()).toBe('global@example.com');
+  });
+
   it('discovers a repository and reads its topology', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'errait-test-'));
     temporaryDirectories.push(directory);

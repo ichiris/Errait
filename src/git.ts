@@ -64,11 +64,14 @@ function executeWithProgress(
 }
 
 export class GitError extends Error {
-  constructor(message: string, public readonly stderr = '') {
+  constructor(message: string, public readonly stderr = '', public readonly exitCode?: number) {
     super(message);
     this.name = 'GitError';
   }
 }
+
+export type IdentityScope = 'global' | 'local';
+export type IdentityField = 'name' | 'email';
 
 function friendlyGraph(graph: string): string {
   return graph
@@ -171,10 +174,37 @@ export class GitClient {
       });
       return result.stdout.trimEnd();
     } catch (error) {
-      const problem = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+      const problem = error as { code?: string | number; message: string; stderr?: string; stdout?: string };
       if (allowFailure) return (problem.stdout || '').trimEnd();
       const message = (problem.stderr || problem.stdout || problem.message).trim();
-      throw new GitError(message || 'Git command failed.', problem.stderr || '');
+      throw new GitError(message || 'Git command failed.', problem.stderr || '', typeof problem.code === 'number' ? problem.code : undefined);
+    }
+  }
+
+  async readIdentity(scope: IdentityScope): Promise<Record<IdentityField, string>> {
+    const read = async (field: IdentityField): Promise<string> => {
+      try {
+        return await this.run(['config', `--${scope}`, '--get', `user.${field}`]);
+      } catch (error) {
+        if (error instanceof GitError && error.exitCode === 1) return '';
+        throw error;
+      }
+    };
+    const [name, email] = await Promise.all([read('name'), read('email')]);
+    return { name, email };
+  }
+
+  async writeIdentity(scope: IdentityScope, field: IdentityField, value: string): Promise<void> {
+    const args = ['config', `--${scope}`];
+    const key = `user.${field}`;
+    if (value) {
+      await this.run([...args, '--replace-all', '--', key, value]);
+      return;
+    }
+    try {
+      await this.run([...args, '--unset-all', key]);
+    } catch (error) {
+      if (!(error instanceof GitError && error.exitCode === 5)) throw error;
     }
   }
 
