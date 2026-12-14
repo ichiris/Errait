@@ -54,7 +54,7 @@ function Show-ErraitProgress([long]$Downloaded, [long]$Total, [switch]$Done) {
   if ($columns -le 0) { $columns = 80 }
   $width = [Math]::Max(5, [Math]::Min(50, $columns - 8))
   $filled = [int][Math]::Floor($width * $percent / 100)
-  $bar = ([string][char]0x2588 * $filled) + ([string][char]0xff65 * ($width - $filled))
+  $bar = ([string][char]0x25a0 * $filled) + ([string][char]0xff65 * ($width - $filled))
   Write-ErraitAccent ("`r{0} {1,3}%" -f $bar, $percent) '116;199;236' -NoNewline
 }
 
