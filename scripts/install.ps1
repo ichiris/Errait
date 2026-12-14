@@ -95,10 +95,6 @@ function Save-ErraitDownload($Client, [string]$Url, [string]$Destination) {
 
 if ($confirm) {
   Show-ErraitBanner
-  if ((Read-Host "$action Errait? [y/N]").Trim() -notmatch '^(y|yes)$') {
-    Write-Host 'Installation cancelled.'
-    return
-  }
 }
 
 $client = $null
@@ -127,6 +123,11 @@ try {
       $request.Dispose()
     }
     Write-Host "$activity Errait version $version"
+  }
+
+  if ($confirm -and (Read-Host "$action Errait? [y/N]").Trim() -notmatch '^(y|yes)$') {
+    Write-Host 'Installation cancelled.'
+    return
   }
 
   New-Item -ItemType Directory -Force -Path $installDirectory | Out-Null

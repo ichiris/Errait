@@ -2,7 +2,7 @@ import React from 'react';
 import type blessed from 'blessed';
 import { saveConfig } from './config';
 import { GitClient, type IdentityField, type IdentityScope, type OperationProgress } from './git';
-import { canInstallGitHubCli, connectGitHub, findGitHubCli, findGitHubCredentialHelper, githubCommands, installGitHubCli, listGitHubAccounts, readGitHubUser, type GitHubCommand, type GitHubCredentialHelper } from './github';
+import { canInstallGitHubCli, connectGitHub, connectGitHubCli, findGitHubCli, findGitHubCredentialHelper, githubCommands, installGitHubCli, listGitHubAccounts, readGitHubUser, type GitHubCommand, type GitHubCredentialHelper } from './github';
 import { translate, type MessageKey } from './i18n';
 import { visibleWindow } from './layout';
 import { getTheme, panelStyle, type Theme } from './theme';
@@ -17,7 +17,7 @@ type Modal = null
   | { type: AccountMenu }
   | { type: 'confirm'; message: MessageKey; values?: Record<string, string | number>; action: () => Promise<void>; returnTo?: AccountMenu }
   | { type: 'branches' | 'branchActions' | 'remotes' | 'remoteActions' | 'changes' | 'commitActions' | 'resetModes' | 'tags' | 'tagActions' | 'settings' | 'languages' | 'themes' | 'gitInstall' }
-  | { type: 'progress'; title: MessageKey; lines: string[]; percent?: number }
+  | { type: 'progress'; title: MessageKey; lines: string[]; percent?: number; cancelHint?: MessageKey }
   | { type: 'message'; title: MessageKey; text: string; returnTo?: 'changes' | AccountMenu };
 
 const areas: Area[] = ['graph', 'actions', 'detail'];
@@ -103,6 +103,7 @@ export class App extends React.Component<Props, State> {
   private selectedTag?: TagInfo;
   private selectedTagIndex = 0;
   private pendingTagTarget = 'HEAD';
+  private githubAuthorization?: AbortController;
 
   componentDidMount(): void {
     this.props.screen.on('keypress', this.handleKey);
@@ -126,6 +127,7 @@ export class App extends React.Component<Props, State> {
   }
 
   componentWillUnmount(): void {
+    this.githubAuthorization?.abort();
     this.props.screen.off('keypress', this.handleKey);
     this.props.screen.off('resize', this.handleResize);
     if (this.flashTimer) clearTimeout(this.flashTimer);
@@ -342,6 +344,14 @@ export class App extends React.Component<Props, State> {
   }
 
   private handleKey = (_character: string, key: blessed.Widgets.Events.IKeyEventArg): void => {
+    if (this.githubAuthorization && (key.name === 'escape' || key.full === 'C-c')) {
+      const authorization = this.githubAuthorization;
+      this.githubAuthorization = undefined;
+      authorization.abort();
+      if (key.full === 'C-c') this.props.onQuit();
+      else this.setState({ busy: undefined, modal: { type: 'github' }, modalIndex: 0 });
+      return;
+    }
     if (key.full === 'C-c') {
       this.props.onQuit();
       return;
@@ -806,9 +816,10 @@ export class App extends React.Component<Props, State> {
     return this.props.client.root || this.props.client.cwd;
   }
 
-  private async refreshCredentialManager(helper: GitHubCredentialHelper, showAccounts = false): Promise<void> {
+  private async refreshCredentialManager(helper: GitHubCredentialHelper, showAccounts = false, signal?: AbortSignal): Promise<void> {
     this.setState({ busy: 'githubAccount' });
-    const accounts = await listGitHubAccounts(helper, this.githubDirectory()).catch(() => undefined);
+    const accounts = await listGitHubAccounts(helper, this.githubDirectory(), signal).catch(() => undefined);
+    if (signal?.aborted) return;
     const text = accounts?.length ? accounts.map((name) => `@${name}`).join('\n')
       : this.t(accounts ? 'githubNoSavedAccounts' : 'githubCannotReadAccounts');
     const modal: Modal = showAccounts
@@ -817,18 +828,29 @@ export class App extends React.Component<Props, State> {
     this.setState({ busy: undefined, githubHelper: helper, githubAccounts: accounts, modal, modalIndex: 0 });
   }
 
+  private async authorizeGitHub(operation: (controller: AbortController) => Promise<void>): Promise<void> {
+    const controller = new AbortController();
+    this.githubAuthorization = controller;
+    this.clearFlashTimer();
+    this.setState({ busy: 'githubAccount', flash: undefined, modal: {
+      type: 'progress', title: 'githubAccount', lines: [this.t('githubWaitingForBrowser')], cancelHint: 'githubCancelSignIn',
+    } });
+    try {
+      await operation(controller);
+    } catch {
+      if (!controller.signal.aborted) this.showAccountMessage('github', 'errorTitle', this.t('githubBrowserFailed'));
+    } finally {
+      if (this.githubAuthorization === controller) this.githubAuthorization = undefined;
+    }
+  }
+
   private async signInWithCredentialManager(): Promise<void> {
     const helper = this.state.githubHelper;
     if (!helper) return;
-    this.clearFlashTimer();
-    this.setState({ busy: 'githubAccount', flash: undefined, modal: { type: 'progress', title: 'githubAccount', lines: [this.t('githubWaitingForBrowser')] } });
-    try {
-      await connectGitHub(helper, this.githubDirectory());
-    } catch {
-      this.showAccountMessage('github', 'errorTitle', this.t('githubBrowserFailed'));
-      return;
-    }
-    await this.refreshCredentialManager(helper, true);
+    await this.authorizeGitHub(async ({ signal }) => {
+      await connectGitHub(helper, this.githubDirectory(), signal);
+      if (!signal.aborted) await this.refreshCredentialManager(helper, true, signal);
+    });
   }
 
   private async openGitHubCli(): Promise<void> {
@@ -862,8 +884,9 @@ export class App extends React.Component<Props, State> {
     }
   }
 
-  private async refreshGitHub(executable: string): Promise<string | undefined> {
-    const githubUser = await readGitHubUser(executable).catch(() => undefined);
+  private async refreshGitHub(executable: string, signal?: AbortSignal): Promise<string | undefined> {
+    const githubUser = await readGitHubUser(executable, signal).catch(() => undefined);
+    if (signal?.aborted) return undefined;
     this.setState({ busy: undefined, githubHelper: undefined, githubCli: executable, githubUser, modal: { type: 'github' }, modalIndex: 0 });
     return githubUser;
   }
@@ -874,10 +897,23 @@ export class App extends React.Component<Props, State> {
 
   private async runGitHub(command: GitHubCommand, executable = this.state.githubCli): Promise<void> {
     if (!executable) return;
+    if (command === 'login') {
+      await this.authorizeGitHub(async ({ signal }) => {
+        await connectGitHubCli(executable, signal, (url, code) => {
+          if (signal.aborted) return;
+          const lines = [this.t('githubWaitingForBrowser'), url];
+          if (code) lines.push(this.t('githubDeviceCode', { code }));
+          this.setState({ modal: { type: 'progress', title: 'githubAccount', lines, cancelHint: 'githubCancelSignIn' } });
+        });
+        if (signal.aborted) return;
+        if (await this.refreshGitHub(executable, signal)) this.confirmGitHub('setupGit', 'githubConfirmSetup');
+      });
+      return;
+    }
     this.setState({ busy: 'githubAccount', modal: { type: 'github' } });
     try {
       await new Promise<void>((resolve, reject) => {
-        // GitHub CLI needs the real terminal for its device code and account prompts.
+        // Account-switching and logout can prompt the user to select an account.
         const child = this.props.screen.spawn(executable, githubCommands[command], { stdio: 'inherit' });
         // Keep neo-blessed from exiting Errait when Ctrl+C cancels the child command.
         const cancel = (): void => { child.kill(); };
@@ -892,8 +928,7 @@ export class App extends React.Component<Props, State> {
       this.showAccountMessage('github', 'errorTitle', this.t('githubCommandFailed'));
       return;
     }
-    const githubUser = await this.refreshGitHub(executable);
-    if (command === 'login' && githubUser) this.confirmGitHub('setupGit', 'githubConfirmSetup');
+    await this.refreshGitHub(executable);
   }
 
   private activateSetting(): void {
@@ -1139,7 +1174,7 @@ export class App extends React.Component<Props, State> {
         <scrollabletext top={1} left={2} right={2} bottom={3} content={modal.lines.join('\n')} scrollable
           style={{ fg: theme.text, bg: theme.base }} />
         {bar && <blessed-text bottom={1} left={2} content={bar} style={{ fg: theme.teal, bg: theme.base, bold: true }} />}
-        <blessed-text bottom={0} left={2} content={this.t('progressHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
+        <blessed-text bottom={0} left={2} content={this.t(modal.cancelHint ?? 'progressHint')} style={{ fg: theme.overlay1, bg: theme.base }} />
       </box>;
     }
     if (modal.type === 'confirm') {

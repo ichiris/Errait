@@ -1,6 +1,6 @@
 {
   "name": "errait",
-  "version": "0.0.4-alpha",
+  "version": "0.0.5-alpha",
   "description": "A friendly, visual Git client for the terminal",
   "license": "MIT",
   "author": "ichiris",

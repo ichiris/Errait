@@ -4,7 +4,7 @@ Errait 是一个在终端中运行的可视化 Git 客户端，主要面向刚�
 
 它会持续显示仓库的提交拓扑，并把常用 Git 操作整理成可以用方向键选择的流程。Errait 不会替代 Git，也不会把代码上传到其他服务；所有操作最终都由本机 Git 完成。
 
-> 当前版本：`0.0.4-alpha`。这是早期预览版本，建议先在有备份或可恢复的仓库中使用。
+> 当前版本：`0.0.5-alpha`。这是早期预览版本，建议先在有备份或可恢复的仓库中使用。
 
 ## 你可以用它做什么
 
@@ -41,7 +41,7 @@ irm https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/ichiris/errait/main/scripts/install.sh | sh
 ```
 
-安装器会在交互式终端显示 Errait 点阵开场，确认后显示要安装的版本和下载进度。再次运行相同命令即可更新。自动化可设置 `ERRAIT_INSTALL_YES=1` 跳过确认。
+安装器会在交互式终端显示 Errait 点阵开场和目标版本，确认后开始下载并显示进度。再次运行相同命令即可更新。自动化可设置 `ERRAIT_INSTALL_YES=1` 跳过确认。
 
 ## 第一次使用
 

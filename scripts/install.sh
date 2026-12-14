@@ -12,7 +12,7 @@ executable="$install_directory/errait"
 release_url="https://github.com/ichiris/errait/releases"
 temporary_file=""
 
-confirm_install() {
+show_banner() {
   # Catppuccin Mocha lavender, with a neutral fallback for older terminals.
   case "${TERM:-}:${COLORTERM:-}:${WT_SESSION:-}" in
     dumb:*) banner_color='' ;;
@@ -33,7 +33,11 @@ confirm_install() {
     fi
     sleep 0.055
   done
-  printf '\n%s Errait? [y/N] ' "$action"
+  printf '\n'
+}
+
+confirm_install() {
+  printf '%s Errait? [y/N] ' "$action"
   read -r answer || return 1
   case "$answer" in
     [yY]|[yY][eE][sS]) return 0 ;;
@@ -61,11 +65,10 @@ else
 fi
 
 # With curl | sh, stdin contains the script. Read the answer from the terminal.
+confirm=false
 if [ "$assume_yes" != 1 ] && [ -t 1 ] && { : < /dev/tty; } 2>/dev/null; then
-  if ! confirm_install < /dev/tty; then
-    printf '%s\n' 'Installation cancelled.'
-    exit 0
-  fi
+  confirm=true
+  show_banner
 fi
 
 if [ -n "$source_file" ]; then
@@ -83,6 +86,11 @@ else
     *) printf '%s\n' 'Could not determine the latest Errait release.' >&2; exit 1 ;;
   esac
   printf '%s\n' "$activity Errait version ${tag#v}"
+fi
+
+if [ "$confirm" = true ] && ! confirm_install < /dev/tty; then
+  printf '%s\n' 'Installation cancelled.'
+  exit 0
 fi
 
 mkdir -p "$install_directory"

@@ -11,7 +11,7 @@ import { promoteThemeColors, resolveTerminal, supportsTrueColor } from './termin
 import { getTheme } from './theme';
 import type { ThemeName } from './types';
 
-const VERSION = '0.0.4-alpha';
+const VERSION = '0.0.5-alpha';
 const render = createBlessedRenderer(blessed);
 
 const config = loadConfig();

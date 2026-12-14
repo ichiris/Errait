@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { configPath } from './config';
 
@@ -37,16 +38,22 @@ export async function findGitHubCredentialHelper(cwd: string): Promise<GitHubCre
   }
 }
 
-export async function listGitHubAccounts(helper: GitHubCredentialHelper, cwd: string): Promise<string[]> {
-  const { stdout, stderr } = await run('git', [`credential-${helper}`, 'github', 'list', '--url', githubUrl], { ...options, cwd });
+export async function listGitHubAccounts(helper: GitHubCredentialHelper, cwd: string, signal?: AbortSignal): Promise<string[]> {
+  const { stdout, stderr } = await run('git', [`credential-${helper}`, 'github', 'list', '--url', githubUrl], { ...options, cwd, signal });
   // GCM versions have printed the list to either stream. Only display account names.
   const accounts = (stdout.trim() || stderr.trim()).split(/\r?\n/).map((line) => line.trim());
   return [...new Set(accounts.filter((name) => /^[a-z\d][a-z\d-]{0,38}$/i.test(name)))];
 }
 
-export async function connectGitHub(helper: GitHubCredentialHelper, cwd: string): Promise<void> {
-  await run('git', [`credential-${helper}`, 'github', 'login', '--url', githubUrl, '--browser'], {
-    ...options, cwd, timeout: 300_000,
+export async function connectGitHub(helper: GitHubCredentialHelper, cwd: string, signal: AbortSignal): Promise<void> {
+  const { stdout } = await run('git', ['--exec-path'], { ...options, cwd, signal });
+  const gitExecPath = stdout.trim();
+  const searchPath = [gitExecPath];
+  if (isWindows) searchPath.push(path.resolve(gitExecPath, '../../bin'));
+  searchPath.push(process.env.PATH || '');
+  // Launch GCM directly so cancellation terminates the OAuth listener, not just its Git parent.
+  await run(`git-credential-${helper}`, ['github', 'login', '--url', githubUrl, '--browser'], {
+    ...options, cwd, timeout: 300_000, signal, env: { ...process.env, PATH: searchPath.join(path.delimiter) },
   });
 }
 
@@ -58,6 +65,46 @@ export const githubCommands = {
 };
 
 export type GitHubCommand = keyof typeof githubCommands;
+
+function openGitHubAuthorization(url: string): void {
+  const [command, ...args] = isWindows ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
+    : process.platform === 'darwin' ? ['open', url] : ['xdg-open', url];
+  const browser = spawn(command, args, { stdio: 'ignore', windowsHide: true });
+  browser.on('error', () => { /* The authorization URL is also visible in Errait. */ });
+  browser.unref();
+}
+
+export async function connectGitHubCli(
+  executable: string,
+  signal: AbortSignal,
+  showAuthorization: (url: string, code?: string) => void,
+): Promise<void> {
+  const child = spawn(executable, githubCommands.login, {
+    stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
+    env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+  });
+  const output = createInterface({ input: child.stderr });
+  let code: string | undefined;
+  let opened = false;
+  output.on('line', (line) => {
+    if (signal.aborted || opened) return;
+    code = /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/.exec(line)?.[0] ?? code;
+    const url = line.match(/https:\/\/github\.com\/login\/(?:device\b|oauth\/authorize\?[^\s]+)/)?.[0];
+    if (!url) return;
+    opened = true;
+    showAuthorization(url, code);
+    openGitHubAuthorization(url);
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (exitCode) => {
+      output.close();
+      if (exitCode === 0) resolve();
+      else reject(new Error('GitHub CLI sign-in did not complete'));
+    });
+  });
+}
 
 export async function findGitHubCli(): Promise<string | undefined> {
   for (const executable of ['gh', path.join(cliDirectory(), cliBinary)]) {
@@ -105,7 +152,7 @@ export async function installGitHubCli(): Promise<string> {
   }
 }
 
-export async function readGitHubUser(executable: string): Promise<string> {
-  const { stdout } = await run(executable, ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], options);
+export async function readGitHubUser(executable: string, signal?: AbortSignal): Promise<string> {
+  const { stdout } = await run(executable, ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], { ...options, signal });
   return stdout.trim();
 }
